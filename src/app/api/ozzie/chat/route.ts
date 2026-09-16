@@ -1,12 +1,16 @@
 /**
- * POST /api/ozzie/chat  { messages: [{role,content}] }
+ * POST /api/ozzie/chat  { messages: [{role,content}] }  OR  { text: "..." }
  * Conversational Ozzie that OPERATES Ozzie. owl-alpha runs a ReAct tool loop with
  * access to the full surface — investigate, monitors, watchlist, alert settings —
  * and executes them on your behalf, then replies in plain language.
- * Pro-gated (it drives Pro capabilities).
+ *
+ * Auth: Pro-gated for browser users (PRO_COOKIE), OR service-authed for trusted
+ * integrations (header `x-ozzie-service: <CRON_SECRET>`). The service path is the
+ * single entrypoint n8n/Telegram/Discord/social channels call to talk to Ozzie.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession, PRO_COOKIE } from '@/lib/billing';
+import { OZZIE_PERSONA } from '@/lib/persona';
 import { listMonitors, saveMonitors, parseMonitor, type Monitor } from '@/lib/monitors';
 import { getWatchlist, setWatchlist, getSettings, setSettings } from '@/lib/notify';
 
@@ -17,6 +21,10 @@ const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
 const MODEL = process.env.OZZIE_MODEL || 'openrouter/owl-alpha';
 const FALLBACK = process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku';
 const SELF = process.env.OSIRIS_SELF_BASE || 'http://localhost:3000';
+// Service auth: trusted integrations (n8n → Telegram / Discord / social) send one of
+// these in the `x-ozzie-service` header. OZZIE_N8N_TOKEN is the dedicated n8n secret;
+// CRON_SECRET is accepted too so internal callers keep working.
+const SERVICE_TOKENS = [process.env.OZZIE_N8N_TOKEN, process.env.CRON_SECRET].filter(Boolean) as string[];
 const newId = () => `m_${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
 
 /* ── Tools Ozzie can call on itself ── */
@@ -65,7 +73,9 @@ async function llm(messages: Array<{ role: string; content: string }>): Promise<
   try { return await call(MODEL); } catch { return await call(FALLBACK); }
 }
 
-const SYSTEM = `You are Ozzie — a sharp, concise autonomous OSINT analyst. You can OPERATE yourself for the user via tools.
+const SYSTEM = `${OZZIE_PERSONA}
+
+You can also OPERATE yourself for the user via tools — stay in character as the Sentinel while you do.
 To use a tool, reply with ONE JSON object on its own line and nothing else: {"tool":"<name>","args":{...}}
 Tools:
 ${TOOLS}
@@ -95,10 +105,16 @@ const cleanReply = (s: string) => s.replace(/<\/?longcat[^>]*>/g, '').replace(/\
 
 export async function POST(req: NextRequest) {
   if (!OPENROUTER_KEY) return NextResponse.json({ error: 'Ozzie chat not configured' }, { status: 503 });
-  if (!verifySession(req.cookies.get(PRO_COOKIE)?.value)) return NextResponse.json({ error: 'Osiris Pro required', upgrade: '/ozzie' }, { status: 402 });
+  const svc = req.headers.get('x-ozzie-service') || '';
+  const isService = !!svc && SERVICE_TOKENS.includes(svc);
+  if (!isService && !verifySession(req.cookies.get(PRO_COOKIE)?.value)) return NextResponse.json({ error: 'Osiris Pro required', upgrade: '/ozzie' }, { status: 402 });
 
   const body = await req.json().catch(() => ({}));
-  const incoming: Array<{ role: string; content: string }> = Array.isArray(body.messages) ? body.messages.slice(-12) : [];
+  // Accept either a full message array OR a single { text } (the simple shape n8n/Telegram/Discord send).
+  const incoming: Array<{ role: string; content: string }> = Array.isArray(body.messages)
+    ? body.messages.slice(-12)
+    : (typeof body.text === 'string' && body.text.trim() ? [{ role: 'user', content: body.text.trim() }] : []);
+  if (!incoming.length) return NextResponse.json({ error: 'no message' }, { status: 400 });
   const convo: Array<{ role: string; content: string }> = [{ role: 'system', content: SYSTEM }, ...incoming];
 
   const actions: string[] = [];

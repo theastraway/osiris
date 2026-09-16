@@ -112,4 +112,84 @@ async function contracts(prev: string): Promise<FetchResult> {
   return { items, cursor: results.map((a) => String(a['Award ID'] || '')).join('|') || prev };
 }
 
-export const SOURCES: Record<string, (prev: string) => Promise<FetchResult>> = { cve, cyber, edgar, contracts, gdelt, quakes };
+/* ── TIER 2 · health, outbreak & food-security events (GDELT, bio/health lens) ── */
+async function gdelt_health(prev: string): Promise<FetchResult> {
+  const q = encodeURIComponent('(outbreak OR epidemic OR "disease outbreak" OR pandemic OR famine OR "food shortage" OR "drug shortage" OR contamination OR quarantine OR biosecurity)');
+  const d = (await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&mode=ArtList&maxrecords=25&format=json&timespan=45min`)) as { articles?: Array<{ url: string; title: string; seendate: string; domain: string; sourcecountry: string }> } | null;
+  if (!d || !d.articles) return { items: [], cursor: prev };
+  const items: Item[] = []; const seen = new Set(prev.split('|'));
+  for (const a of d.articles || []) {
+    if (!a.url || seen.has(a.url)) continue;
+    items.push({ title: `Health: ${a.title}`.slice(0, 120), content: `# ${a.title}\nSource: ${a.domain} (${a.sourcecountry})\nSeen: ${a.seendate}\n${a.url}\n\nHealth / outbreak / food-security event. Source: GDELT. Entity types: event, location, disease, organization.`, tags: ['ozzie', 'ingest', 'gdelt', 'health', 'bio', 'food', 'event'] });
+  }
+  return { items, cursor: (d.articles || []).slice(0, 30).map((a) => a.url).join('|') || prev };
+}
+
+/* ── TIER 2 · global disaster alerts — flood, cyclone, volcano, drought (GDACS) ── */
+async function gdacs(prev: string): Promise<FetchResult> {
+  const xml = await getText('https://www.gdacs.org/xml/rss.xml');
+  const entries = xml.split(/<item>/).slice(1);
+  const items: Item[] = []; const seen = new Set(prev.split('|'));
+  for (const e of entries) {
+    const title = (e.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, '').trim();
+    const link = (e.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '').trim();
+    const pub = (e.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '').trim();
+    const desc = (e.match(/<description>([\s\S]*?)<\/description>/)?.[1] || '').replace(/<!\[CDATA\[|\]\]>|<[^>]+>/g, '').trim();
+    const key = link || title; if (!title || seen.has(key)) continue;
+    items.push({ title: `Disaster: ${title}`.slice(0, 120), content: `# ${title}\n${pub}\n${link}\n\n${desc.slice(0, 600)}\n\nSource: GDACS (Global Disaster Alert and Coordination System). Types: earthquake, flood, tropical cyclone, volcano, drought. Entity types: event, location.`, tags: ['ozzie', 'ingest', 'gdacs', 'disaster', 'event'] });
+  }
+  return { items, cursor: entries.slice(0, 40).map((e) => (e.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '').trim()).join('|') || prev };
+}
+
+/* ── TIER 2 · space weather — solar storms (NOAA SWPC) ── */
+async function spaceweather(prev: string): Promise<FetchResult> {
+  const d = (await getJSON('https://services.swpc.noaa.gov/products/alerts.json')) as Array<{ product_id: string; issue_datetime: string; message: string }> | null;
+  if (!Array.isArray(d)) return { items: [], cursor: prev };
+  const items: Item[] = []; const seen = new Set(prev.split('|'));
+  for (const a of d.slice(0, 25)) {
+    const key = a.issue_datetime + a.product_id; if (seen.has(key)) continue;
+    const summary = (a.message || '').replace(/\s+/g, ' ').trim();
+    if (!/warning|alert|watch|storm/i.test(summary)) continue;
+    items.push({ title: `Space weather: ${a.product_id}`.slice(0, 120), content: `# Space weather ${a.product_id}\nIssued: ${a.issue_datetime}\n\n${summary.slice(0, 600)}\n\nSource: NOAA SWPC. Potential impact: power grid, satellites, GPS, HF comms, aviation. Entity types: event.`, tags: ['ozzie', 'ingest', 'spaceweather', 'infrastructure', 'event'] });
+  }
+  return { items, cursor: d.slice(0, 30).map((a) => a.issue_datetime + a.product_id).join('|') || prev };
+}
+
+/* ── TIER 1 · product & drug recalls (openFDA enforcement) ── */
+async function recalls(prev: string): Promise<FetchResult> {
+  const d = (await getJSON('https://api.fda.gov/drug/enforcement.json?sort=report_date:desc&limit=15')) as { results?: Array<{ recall_number: string; reason_for_recall: string; product_description: string; classification: string; recalling_firm: string; report_date: string }> } | null;
+  const results = d?.results || []; const items: Item[] = []; const seen = new Set(prev.split('|'));
+  for (const a of results) {
+    if (!a.recall_number || seen.has(a.recall_number)) continue;
+    items.push({ title: `Recall: ${a.recalling_firm} (${a.classification})`.slice(0, 120), content: `# Product recall — ${a.classification}\nFirm: ${a.recalling_firm}\nProduct: ${(a.product_description || '').slice(0, 200)}\nReason: ${(a.reason_for_recall || '').slice(0, 300)}\nRecall #: ${a.recall_number} · ${a.report_date}\n\nSource: openFDA (FDA enforcement). Entity types: organization, product, recall. Relevant to supply-chain and drug-shortage risk.`, tags: ['ozzie', 'ingest', 'recalls', 'corporate', 'health'] });
+  }
+  return { items, cursor: results.map((a) => a.recall_number).join('|') || prev };
+}
+
+/* ── TIER 2 · natural events — wildfire, storm, volcano, flood (NASA EONET) ── */
+async function eonet(prev: string): Promise<FetchResult> {
+  const d = (await getJSON('https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=3&limit=25')) as { events?: Array<{ id: string; title: string; categories?: Array<{ title: string }>; geometry?: Array<{ date: string }> }> } | null;
+  const ev = d?.events || []; const items: Item[] = []; const seen = new Set(prev.split('|'));
+  for (const e of ev) {
+    if (!e.id || seen.has(e.id)) continue;
+    const cat = e.categories?.map((c) => c.title).join(', ') || 'event';
+    const when = e.geometry?.[e.geometry.length - 1]?.date || '';
+    items.push({ title: `${cat}: ${e.title}`.slice(0, 120), content: `# ${e.title}\nType: ${cat}\nLatest observation: ${when}\n\nSource: NASA EONET. Natural event — wildfire, severe storm, volcano, flood, or ice. Entity types: event, location.`, tags: ['ozzie', 'ingest', 'eonet', 'disaster', 'event'] });
+  }
+  return { items, cursor: ev.map((e) => e.id).join('|') || prev };
+}
+
+/* ── TIER 2 · military & conflict events (GDELT, geopolitical lens) ── */
+async function gdelt_geo(prev: string): Promise<FetchResult> {
+  const q = encodeURIComponent('(military OR troops OR airstrike OR missile OR mobilization OR coup OR "border clash" OR naval OR insurgent OR ceasefire OR offensive)');
+  const d = (await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&mode=ArtList&maxrecords=25&format=json&timespan=45min`)) as { articles?: Array<{ url: string; title: string; seendate: string; domain: string; sourcecountry: string }> } | null;
+  if (!d || !d.articles) return { items: [], cursor: prev };
+  const items: Item[] = []; const seen = new Set(prev.split('|'));
+  for (const a of d.articles || []) {
+    if (!a.url || seen.has(a.url)) continue;
+    items.push({ title: `Conflict: ${a.title}`.slice(0, 120), content: `# ${a.title}\nSource: ${a.domain} (${a.sourcecountry})\nSeen: ${a.seendate}\n${a.url}\n\nMilitary / geopolitical event. Source: GDELT. Entity types: event, location, organization, military.`, tags: ['ozzie', 'ingest', 'gdelt', 'geopolitical', 'military', 'event'] });
+  }
+  return { items, cursor: (d.articles || []).slice(0, 30).map((a) => a.url).join('|') || prev };
+}
+
+export const SOURCES: Record<string, (prev: string) => Promise<FetchResult>> = { cve, cyber, edgar, contracts, gdelt, quakes, gdelt_health, gdacs, spaceweather, recalls, eonet, gdelt_geo };

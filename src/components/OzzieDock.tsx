@@ -1,8 +1,10 @@
 'use client';
 
 /* Floating "Ask Ozzie" dock — gives the autonomous OSINT analyst a presence on
-   every page (incl. the globe). Additive overlay; does not touch the map. */
+   the globe + marketing pages. Hidden inside the console (/ozzie) where it'd be
+   redundant and on /legal, and so it never overlaps the mobile tab bar. */
 import { useState } from 'react';
+import { usePathname } from 'next/navigation';
 
 function md(s: string): string {
   const e = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -14,6 +16,7 @@ function md(s: string): string {
 }
 
 export default function OzzieDock() {
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState('');
   const [loading, setLoading] = useState(false);
@@ -32,6 +35,9 @@ export default function OzzieDock() {
       setLocked(Boolean(d.locked));
     } catch { setDossier('Network error — try again.'); } finally { setLoading(false); }
   }
+
+  // Already inside the console (or reading legal) → no floating dock.
+  if (pathname?.startsWith('/ozzie') || pathname?.startsWith('/legal')) return null;
 
   return (
     <>

@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse, after } from 'next/server';
 import { sendEmail } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
+import { broadcastDiscord } from '@/lib/discord-broadcast';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -14,6 +15,7 @@ const MIND_BASE = process.env.OSIRIS_MIND_BASE_URL || 'https://mindapp.onrender.
 const MIND_KEY = process.env.OSIRIS_MIND_API_KEY || '';
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
 const MODEL = process.env.OZZIE_MODEL || 'openrouter/owl-alpha';
+const FALLBACK = process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku';
 const BRIEF_EMAIL = process.env.OZZIE_BRIEF_EMAIL || 'anthony@theastraway.com';
 
 async function mindQuery(q: string): Promise<string> {
@@ -27,17 +29,23 @@ async function mindQuery(q: string): Promise<string> {
 }
 
 async function owl(prompt: string): Promise<string> {
-  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
-    body: JSON.stringify({ model: MODEL, messages: [{ role: 'user', content: prompt }], temperature: 0.3, max_tokens: 900 }),
-    signal: AbortSignal.timeout(45000),
-  });
-  return (await r.json()).choices?.[0]?.message?.content?.trim() || '';
+  const call = async (model: string) => {
+    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.3, max_tokens: 900 }),
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    return ((await r.json()).choices?.[0]?.message?.content || '').trim();
+  };
+  try { const t = await call(MODEL); if (t) return t; } catch { /* owl flaked */ }
+  try { return await call(FALLBACK); } catch { return ''; }
 }
 
 export async function POST(req: NextRequest) {
-  if (!process.env.CRON_SECRET || req.headers.get('x-cron-secret') !== process.env.CRON_SECRET) {
+  const _cronOk = !!process.env.CRON_SECRET && req.headers.get('x-cron-secret') === process.env.CRON_SECRET;
+  const _n8nOk = !!process.env.OZZIE_N8N_TOKEN && req.headers.get('x-ozzie-service') === process.env.OZZIE_N8N_TOKEN;
+  if (!_cronOk && !_n8nOk) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
   const recent = await mindQuery('Summarize the most recent Ozzie OSINT investigations, dossiers, and intelligence findings. List targets and key facts.');
@@ -55,6 +63,7 @@ export async function POST(req: NextRequest) {
         signal: AbortSignal.timeout(60000),
       });
     } catch { /* best effort */ }
+    await broadcastDiscord('daily_brief', `# 🛰️ Ozzie Daily Brief — ${date}\n\n${brief}`);
   });
 
   await logRun('daily-brief', true, `brief ${brief.length} chars · emailed ${sent}`);

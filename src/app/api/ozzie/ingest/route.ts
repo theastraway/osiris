@@ -18,7 +18,9 @@ const CAP = Number(process.env.INGEST_CAP || 4);        // docs written to MIND/
 const PRE_CAP = Number(process.env.INGEST_PRE_CAP || 8); // raw items run through Sense/run
 
 export async function POST(req: NextRequest) {
-  if (!process.env.CRON_SECRET || req.headers.get('x-cron-secret') !== process.env.CRON_SECRET) {
+  const cronOk = !!process.env.CRON_SECRET && req.headers.get('x-cron-secret') === process.env.CRON_SECRET;
+  const n8nOk = !!process.env.OZZIE_N8N_TOKEN && req.headers.get('x-ozzie-service') === process.env.OZZIE_N8N_TOKEN;
+  if (!cronOk && !n8nOk) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
   const source = req.nextUrl.searchParams.get('source') || '';

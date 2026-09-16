@@ -14,6 +14,7 @@
  */
 import { NextRequest, NextResponse, after } from 'next/server';
 import { verifySession, PRO_COOKIE, FREE_COOKIE, FREE_DAILY, readFreeUsage, signFreeUsage, gateDossier } from '@/lib/billing';
+import { getConnectionMeta, writeToUserMind } from '@/lib/mind-connect';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 150;
@@ -106,7 +107,10 @@ export async function POST(req: NextRequest) {
   // Tiering: cron/service + Pro get full dossiers; free tier gets FREE_DAILY/day,
   // summary-only (the findings/risk-flags are gated to drive upgrades).
   const isService = Boolean(process.env.CRON_SECRET) && req.headers.get('x-ozzie-service') === process.env.CRON_SECRET;
-  const isPro = isService || Boolean(verifySession(req.cookies.get(PRO_COOKIE)?.value));
+  const session = isService ? null : verifySession(req.cookies.get(PRO_COOKIE)?.value);
+  const isPro = isService || Boolean(session);
+  // If this user has connected their own MIND, Ozzie writes the dossier into their graph too.
+  const userConn = session ? await getConnectionMeta(session.sub) : null;
   const free = isPro ? null : readFreeUsage(req.cookies.get(FREE_COOKIE)?.value);
   if (free && free.n >= FREE_DAILY) {
     return NextResponse.json({
@@ -143,11 +147,14 @@ export async function POST(req: NextRequest) {
   ], 1400);
 
   const title = `Ozzie Dossier - ${target} - ${new Date().toISOString().slice(0, 10)}`;
-  after(async () => { await mindSaveDossier(title, dossier); });
+  after(async () => {
+    await mindSaveDossier(title, dossier);
+    if (session && userConn) await writeToUserMind(session.sub, title, dossier, ['ozzie', 'dossier', 'osint', target]);
+  });
 
   // Pro/service → full dossier. Free → summary only, findings + risk flags gated.
   if (isPro) {
-    return NextResponse.json({ target, dossier, locked: false, persisted_to_mind: Boolean(MIND_KEY), steps: trace.length, trace });
+    return NextResponse.json({ target, dossier, locked: false, persisted_to_mind: Boolean(MIND_KEY), saved_to_your_mind: Boolean(userConn), your_mind_user: userConn?.username || null, steps: trace.length, trace });
   }
   const gated = gateDossier(dossier);
   const res = NextResponse.json({

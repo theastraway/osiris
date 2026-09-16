@@ -16,6 +16,11 @@ export const COMP_TOKEN = process.env.OSIRIS_COMP_TOKEN || '';
 export const PRO_PRICE_USD = 49;
 export const ADMIN_COOKIE = 'osiris_admin';
 export const ADMIN_TOKEN = process.env.OZZIE_ADMIN_TOKEN || '';
+// $5/mo Sentinel tier — the live analyzed intelligence feed. Pro ($49) includes it.
+export const SENTINEL_COOKIE = 'osiris_sentinel';
+export const PRICE_SENTINEL_USD = 5;
+export const hasSentinel = (sentinelCookie?: string, proCookie?: string): boolean =>
+  Boolean(verifySession(sentinelCookie)) || Boolean(verifySession(proCookie));
 export const signAdmin = () => signSession({ email: 'admin@osiris', sub: 'admin', days: 30 });
 export const isAdmin = (cookie: string | undefined) => verifySession(cookie)?.email === 'admin@osiris';
 

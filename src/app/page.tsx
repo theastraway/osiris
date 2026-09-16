@@ -21,6 +21,30 @@ const LayerPanel = dynamic(() => import('@/components/LayerPanel'));
 const CameraViewer = dynamic(() => import('@/components/CameraViewer'));
 const OsintPanel = dynamic(() => import('@/components/OsintPanel'));
 
+/* ── Follow / join Ozzie (surfaced on the public globe) ── */
+const OZZIE_SOCIALS: { key: string; label: string; href: string; color: string; path: string; vb?: string }[] = [
+  { key: 'discord', label: 'Join Ozzie on Discord', href: 'https://discord.gg/ZWmrFjaFTW', color: '#5865F2', path: 'M20.317 4.369A19.79 19.79 0 0016.558 3c-.2.36-.43.85-.59 1.23a18.27 18.27 0 00-5.487 0A12.6 12.6 0 009.885 3a19.74 19.74 0 00-3.76 1.369C2.736 8.02 2.06 11.58 2.32 15.09a19.9 19.9 0 006.07 3.09c.49-.67.927-1.39 1.302-2.146-.717-.27-1.4-.604-2.045-1 .172-.126.34-.258.502-.394 3.95 1.84 8.222 1.84 12.13 0 .164.14.332.27.5.394-.646.396-1.33.73-2.046 1 .375.756.81 1.476 1.3 2.146a19.88 19.88 0 006.073-3.09c.305-4.063-.788-7.59-3.29-10.72zM8.02 13.5c-.79 0-1.44-.73-1.44-1.62 0-.9.64-1.63 1.44-1.63.8 0 1.45.74 1.44 1.63 0 .89-.64 1.62-1.44 1.62zm7.96 0c-.79 0-1.44-.73-1.44-1.62 0-.9.64-1.63 1.44-1.63.8 0 1.45.74 1.44 1.63 0 .89-.64 1.62-1.44 1.62z' },
+  { key: 'telegram', label: 'Message Ozzie on Telegram', href: 'https://t.me/ozziebot', color: '#229ED9', path: 'M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71l-4.14-3.05-1.99 1.93c-.23.23-.42.42-.83.42z' },
+  { key: 'x', label: 'Follow Ozzie on X', href: 'https://x.com/ozzie_ai', color: '#ffffff', path: 'M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z' },
+];
+function OzzieSocialCluster({ compact = false }: { compact?: boolean }) {
+  return (
+    <div className="pointer-events-auto flex items-center gap-1.5">
+      {OZZIE_SOCIALS.map((s) => (
+        <a key={s.key} href={s.href} target="_blank" rel="noopener noreferrer" title={s.label} aria-label={s.label}
+          className="group flex items-center justify-center rounded-sm border border-[var(--border-primary)] bg-black/30 hover:bg-black/50 transition-colors"
+          style={{ width: compact ? 24 : 27, height: compact ? 24 : 27 }}>
+          <svg viewBox="0 0 24 24" width={compact ? 13 : 14} height={compact ? 13 : 14} fill="currentColor"
+            className="text-[var(--text-muted)] transition-colors"
+            onMouseEnter={(e) => (e.currentTarget.style.color = s.color)} onMouseLeave={(e) => (e.currentTarget.style.color = '')}>
+            <path d={s.path} />
+          </svg>
+        </a>
+      ))}
+    </div>
+  );
+}
+
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -787,7 +811,10 @@ export default function Dashboard() {
         </span>
 
         <UptimeClock />
-        
+
+        <span className="hidden lg:inline text-[var(--border-primary)]">│</span>
+        <OzzieSocialCluster />
+
         <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' className="pointer-events-auto hover:opacity-80 transition-opacity ml-1 flex items-center">
           <span className="px-3 py-1 rounded-sm border border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10 text-[var(--gold-primary)] text-[11px] font-bold tracking-[0.2em]">SUPPORT PROJECT</span>
         </a>
@@ -796,9 +823,10 @@ export default function Dashboard() {
       {/* ── MOBILE: Compact top status ── */}
       {isMobile && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 2.5 }} className="absolute top-3 right-3 z-[200] pointer-events-auto flex items-center gap-2">
+          <OzzieSocialCluster compact />
           <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' className="glass-panel px-2 py-1 flex items-center gap-1.5 text-[7px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10">
             <div className="w-1 h-1 rounded-full bg-[var(--gold-primary)] animate-osiris-pulse" />
-            <span className="text-[var(--gold-primary)] font-bold">SUPPORT PROJECT</span>
+            <span className="text-[var(--gold-primary)] font-bold">SUPPORT</span>
           </a>
         </motion.div>
       )}
@@ -1149,6 +1177,13 @@ export default function Dashboard() {
       {/* Shortcut hint */}
       <div className="desktop-only absolute bottom-[26px] right-5 z-[200] pointer-events-none text-[6px] font-mono text-[var(--text-muted)]/40 tracking-widest">
         [?] SHORTCUTS · [F] FULLSCREEN · [S] SHARE · [R] RESET VIEW
+      </div>
+
+      {/* Legal footer */}
+      <div className="absolute bottom-[24px] left-5 z-[200] pointer-events-auto text-[9px] font-mono text-[var(--text-muted)]/50 tracking-wider flex items-center gap-2">
+        <a href="/legal/terms" className="hover:text-[var(--cyan-primary)] transition-colors">Terms</a><span className="opacity-40">·</span>
+        <a href="/legal/privacy" className="hover:text-[var(--cyan-primary)] transition-colors">Privacy</a><span className="opacity-40">·</span>
+        <a href="/legal/acceptable-use" className="hover:text-[var(--cyan-primary)] transition-colors">Acceptable Use</a>
       </div>
 
 

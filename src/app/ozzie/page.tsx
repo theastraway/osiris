@@ -8,10 +8,11 @@
    ═══════════════════════════════════════════════════════════════ */
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, Bell, Bookmark, FileText, Info, Lock, Trash2, Radar, Globe, Sparkles, Send } from 'lucide-react';
+import { Search, Bell, Bookmark, FileText, Info, Lock, Trash2, Radar, Globe, Sparkles, Send, LogOut } from 'lucide-react';
 import './ozzie-app.css';
 
-type View = 'chat' | 'investigate' | 'monitors' | 'watchlist' | 'dossiers' | 'about';
+type View = 'chat' | 'sentinel' | 'investigate' | 'monitors' | 'watchlist' | 'dossiers' | 'about';
+interface FeedItem { channel: string; severity: 'low' | 'medium' | 'high' | 'critical'; headline: string; pattern: string; entities: string[]; confidence: number; at: number; analysis?: { means: string; matters: string; watch: string } }
 interface ChatMsg { role: 'user' | 'assistant'; content: string; dossier?: string; actions?: string[] }
 interface TraceStep { step: number; tool?: string; input?: string }
 interface Result { target: string; dossier: string; steps?: number; trace?: TraceStep[]; locked?: boolean; locked_findings?: number; locked_risk_flags?: number; remaining?: number; persisted_to_mind?: boolean }
@@ -19,6 +20,18 @@ interface Monitor { id: string; label: string; type: string }
 
 const EXAMPLES = ['openai.com', '1.1.1.1', 'tesla.com', 'anthropic.com'];
 const PRESETS = ['active fires in the USA', 'earthquakes over magnitude 6', 'new sanctions on a shipping company'];
+
+/* ── Brand marks (inline SVG so they stay crisp + take currentColor) ── */
+const TelegramMark = () => (<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71l-4.14-3.05-1.99 1.93c-.23.23-.42.42-.83.42z" /></svg>);
+const DiscordMark = () => (<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden><path d="M20.317 4.369A19.79 19.79 0 0016.558 3c-.2.36-.43.85-.59 1.23a18.27 18.27 0 00-5.487 0A12.6 12.6 0 009.885 3a19.74 19.74 0 00-3.76 1.369C2.736 8.02 2.06 11.58 2.32 15.09a19.9 19.9 0 006.07 3.09c.49-.67.927-1.39 1.302-2.146-.717-.27-1.4-.604-2.045-1 .172-.126.34-.258.502-.394 3.95 1.84 8.222 1.84 12.13 0 .164.14.332.27.5.394-.646.396-1.33.73-2.046 1 .375.756.81 1.476 1.3 2.146a19.88 19.88 0 006.073-3.09c.305-4.063-.788-7.59-3.29-10.72zM8.02 13.5c-.79 0-1.44-.73-1.44-1.62 0-.9.64-1.63 1.44-1.63.8 0 1.45.74 1.44 1.63 0 .89-.64 1.62-1.44 1.62zm7.96 0c-.79 0-1.44-.73-1.44-1.62 0-.9.64-1.63 1.44-1.63.8 0 1.45.74 1.44 1.63 0 .89-.64 1.62-1.44 1.62z" /></svg>);
+const XMark = () => (<svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" /></svg>);
+
+/* ── Where to find Ozzie. Flip `href`/`live` on as each channel goes live. ── */
+const CHANNELS: { key: string; name: string; handle: string; href: string; blurb: string; cta: string; mark: React.ReactNode; live: boolean }[] = [
+  { key: 'telegram', name: 'Telegram', handle: '@ozziebot', href: 'https://t.me/ozziebot', blurb: 'DM Ozzie directly — investigate anything, set live monitors, get alerts.', cta: 'Message Ozzie', mark: <TelegramMark />, live: true },
+  { key: 'discord', name: 'Discord', handle: 'Ozzie · OSINT', href: 'https://discord.gg/ZWmrFjaFTW', blurb: 'Join the community server. Run /ozzie in any channel and watch the live intel feed.', cta: 'Join the server', mark: <DiscordMark />, live: true },
+  { key: 'x', name: 'X', handle: '@ozzie_ai', href: 'https://x.com/ozzie_ai', blurb: 'Follow Ozzie for live OSINT findings, emerging threats, and daily signals.', cta: 'Follow on X', mark: <XMark />, live: true },
+];
 
 function md(s: string): string {
   const e = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -36,6 +49,11 @@ export default function OzzieConsole() {
   const [view, setView] = useState<View>('chat');
   const [pro, setPro] = useState<boolean | null>(null);
   const [upgrading, setUpgrading] = useState(false);
+  const [mindConn, setMindConn] = useState<{ connected: boolean; username: string | null }>({ connected: false, username: null });
+  const [mindNote, setMindNote] = useState('');
+  const [feed, setFeed] = useState<FeedItem[]>([]);
+  const [feedLocked, setFeedLocked] = useState<boolean | null>(null);
+  const [feedTeaser, setFeedTeaser] = useState<{ channel: string; severity: string; headline: string }[]>([]);
 
   const [chat, setChat] = useState<ChatMsg[]>([{ role: 'assistant', content: "I'm Ozzie. Tell me what you want and I'll run it — \"investigate openai.com\", \"watch for active fires in the USA\", \"add tesla.com to my watchlist\", or \"send my alerts to me@email.com\"." }]);
   const [chatInput, setChatInput] = useState('');
@@ -80,7 +98,21 @@ export default function OzzieConsole() {
         fetch('/api/ozzie/watchlist').then((r) => r.json()).then((w) => setWatchlist(w.watchlist || [])).catch(() => {});
       }
     }).catch(() => setPro(false));
+    fetch('/api/ozzie/mind/status').then((r) => r.json()).then((d) => setMindConn({ connected: Boolean(d.connected), username: d.username || null })).catch(() => {});
+    // land on the Sentinel feed right after a successful $5 checkout
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('welcome') === 'sentinel' || params.get('view') === 'sentinel') { setView('sentinel'); window.history.replaceState({}, '', '/ozzie'); }
+    // one-time feedback after the connect round-trip
+    const m = new URLSearchParams(window.location.search).get('mind');
+    if (m) {
+      setMindNote(m === 'connected' ? '✓ Your MIND is connected — Ozzie now writes dossiers into your graph.'
+        : m === 'login_required' ? 'Upgrade to Pro to connect your MIND.'
+        : 'Could not connect your MIND. Try again.');
+      window.history.replaceState({}, '', '/ozzie');
+      setTimeout(() => setMindNote(''), 6000);
+    }
   }, []);
+  const disconnectMind = async () => { await fetch('/api/ozzie/mind/status', { method: 'DELETE' }); setMindConn({ connected: false, username: null }); };
 
   async function upgrade() {
     if (upgrading) return; setUpgrading(true);
@@ -89,6 +121,21 @@ export default function OzzieConsole() {
       const d = await r.json(); if (d.url) window.location.href = d.url;
     } finally { setUpgrading(false); }
   }
+  async function upgradeSentinel() {
+    if (upgrading) return; setUpgrading(true);
+    try {
+      const r = await fetch('/api/billing/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan: 'sentinel' }) });
+      const d = await r.json(); if (d.url) window.location.href = d.url;
+    } finally { setUpgrading(false); }
+  }
+  const loadFeed = async () => {
+    try {
+      const d = await (await fetch('/api/ozzie/sentinel/feed')).json();
+      setFeedLocked(Boolean(d.locked));
+      if (d.locked) setFeedTeaser(d.teaser || []); else setFeed(d.items || []);
+    } catch { setFeedLocked(true); }
+  };
+  useEffect(() => { if (view === 'sentinel') loadFeed(); }, [view]);
 
   async function investigate(t0?: string) {
     const t = (t0 ?? target).trim(); if (!t || loading) return;
@@ -118,6 +165,7 @@ export default function OzzieConsole() {
 
   const NAV: { id: View; label: string; icon: React.ReactNode; pro?: boolean }[] = [
     { id: 'chat', label: 'Ozzie', icon: <Sparkles size={17} /> },
+    { id: 'sentinel', label: 'Sentinel', icon: <Radar size={17} /> },
     { id: 'investigate', label: 'Investigate', icon: <Search size={17} /> },
     { id: 'monitors', label: 'Monitors', icon: <Bell size={17} />, pro: true },
     { id: 'watchlist', label: 'Watchlist', icon: <Bookmark size={17} />, pro: true },
@@ -126,6 +174,7 @@ export default function OzzieConsole() {
   ];
   const titles: Record<View, [string, string]> = {
     chat: ['Ozzie', 'Chat with Ozzie — it operates everything for you'],
+    sentinel: ['Sentinel', 'The live analyzed intelligence feed — 50 channels, one timeline'],
     investigate: ['Investigate', 'Point Ozzie at a target — get a cited intelligence dossier'],
     monitors: ['Monitors', 'Ozzie watches live feeds 24/7 and alerts you'],
     watchlist: ['Watchlist', 'Entities Ozzie re-investigates and briefs you on daily'],
@@ -156,13 +205,26 @@ export default function OzzieConsole() {
         </nav>
         <div className="oz-side-foot">
           <div className="oz-tier"><span>Plan</span><span className={`oz-pill ${pro ? 'pro' : 'free'}`}>{pro === null ? '…' : pro ? 'PRO' : 'FREE'}</span></div>
+          {pro && (mindConn.connected
+            ? <div className="oz-mind-conn"><Sparkles size={13} /><span>MIND · <b>@{mindConn.username}</b></span><button className="oz-mind-x" onClick={disconnectMind} title="Disconnect your MIND">disconnect</button></div>
+            : <a className="oz-side-cta mind" href="/api/ozzie/mind/connect"><Sparkles size={14} /> Connect your MIND</a>)}
           {pro === false && <button className="oz-side-cta" onClick={upgrade} disabled={upgrading}>{upgrading ? '…' : 'Upgrade to Pro'}</button>}
           <a className="oz-navitem" href="/" style={{ marginTop: 8 }}><Globe size={16} /> Back to globe</a>
+          {pro && <button className="oz-navitem" onClick={async () => { await fetch('/api/billing/logout', { method: 'POST' }); window.location.href = '/ozzie'; }}><LogOut size={16} /> Sign out</button>}
+          <div className="oz-side-social">
+            {CHANNELS.map((c) => c.live
+              ? <a key={c.key} className={`oz-soc ${c.key}`} href={c.href} target="_blank" rel="noopener noreferrer" title={`${c.name} · ${c.handle}`}>{c.mark}</a>
+              : <span key={c.key} className={`oz-soc ${c.key} soon`} title={`${c.name} — coming soon`}>{c.mark}</span>)}
+          </div>
+          <div className="oz-legal">
+            <a href="/legal/terms">Terms</a><span>·</span><a href="/legal/privacy">Privacy</a><span>·</span><a href="/legal/acceptable-use">Acceptable Use</a>
+          </div>
         </div>
       </aside>
 
       {/* ── Main ── */}
       <div className="oz-main">
+        {mindNote && <div className="oz-mind-note">{mindNote}</div>}
         <header className="oz-top">
           <div><h1>{titles[view][0]}</h1><div className="sub">{titles[view][1]}</div></div>
           <div className="oz-live"><span className="oz-dot" /> live · powered by MIND</div>
@@ -198,6 +260,50 @@ export default function OzzieConsole() {
                   </div>
                 </div>
               ) : <ProLockView title="Ozzie Chat is Pro" body="Talk to Ozzie in plain English and it runs everything for you — investigations, monitors, watchlists, and alert settings. Your own analyst on call, 24/7." />}
+            </motion.div>
+          )}
+
+          {/* SENTINEL — the live analyzed intelligence feed ($5 / Pro) */}
+          {view === 'sentinel' && (
+            <motion.div key="sentinel" className="oz-work solo" {...fade}>
+              <div className="oz-col">
+                {feedLocked === null ? <div className="oz-note">Loading the feed…</div>
+                  : feedLocked ? (
+                    <div className="oz-sentinel-gate">
+                      <div className="oz-sg-badge"><Radar size={15} /> OZZIE SENTINEL</div>
+                      <h2>The live analyzed intelligence feed.</h2>
+                      <p>50 autonomous channels — cyber, geopolitical, financial, infrastructure, disaster, and more — cross-referenced across Ozzie&rsquo;s knowledge graph. Every alert comes with the analyst read: <b>what it means, why it matters, and what to watch.</b> All in one searchable timeline.</p>
+                      <div className="oz-sg-teaser">
+                        {feedTeaser.map((t, i) => (
+                          <div key={i} className={`oz-sg-row sev-${t.severity}`}><span className="oz-sg-dot" /><span className="oz-sg-ch oz-mono">#{t.channel}</span><span className="oz-sg-hl">{t.headline}</span><span className="oz-sg-lock"><Lock size={12} /></span></div>
+                        ))}
+                        {feedTeaser.length === 0 && <div className="oz-note">Alerts will appear here as Ozzie&rsquo;s Sentinel sweeps fire.</div>}
+                      </div>
+                      <button className="oz-btn" onClick={upgradeSentinel} disabled={upgrading}>{upgrading ? 'Starting checkout…' : 'Unlock Sentinel — $5/mo →'}</button>
+                      <div className="oz-note" style={{ marginTop: 8, fontSize: 11.5 }}>Pro members already have access. By subscribing you agree to our <a href="/legal/terms" style={{ color: '#00E5FF' }}>Terms</a>.</div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="oz-sentinel-head"><span className="oz-dot" /> Live · {feed.length} recent alerts · refreshed from Ozzie&rsquo;s Sentinel Network</div>
+                      {feed.length === 0 ? <div className="oz-note">No alerts yet — the next sweep will populate this.</div> :
+                        feed.map((f, i) => (
+                          <div key={i} className={`oz-alert sev-${f.severity}`}>
+                            <div className="oz-alert-top">
+                              <span className="oz-alert-sev">{f.severity.toUpperCase()}</span>
+                              <span className="oz-mono oz-alert-ch">#{f.channel}</span>
+                              <span className="oz-alert-conf">{Math.round(f.confidence * 100)}%</span>
+                            </div>
+                            <div className="oz-alert-hl">{f.headline}</div>
+                            <div className="oz-alert-pat"><b>Pattern:</b> {f.pattern}</div>
+                            {f.analysis?.means && <div className="oz-alert-an"><b>What it means:</b> {f.analysis.means}</div>}
+                            {f.analysis?.matters && <div className="oz-alert-an"><b>Why it matters:</b> {f.analysis.matters}</div>}
+                            {f.analysis?.watch && <div className="oz-alert-an"><b>Watch:</b> {f.analysis.watch}</div>}
+                            {f.entities?.length > 0 && <div className="oz-alert-ents">{f.entities.map((e, j) => <span key={j} className="oz-tag oz-mono">{e}</span>)}</div>}
+                          </div>
+                        ))}
+                    </>
+                  )}
+              </div>
             </motion.div>
           )}
 
@@ -368,10 +474,33 @@ export default function OzzieConsole() {
                     <div className="oz-card" key={i}><div style={{ color: '#00E5FF', marginBottom: 8 }}>{ic}</div><b>{t}</b><div className="oz-note" style={{ marginTop: 4 }}>{d}</div></div>
                   ))}
                 </div>
+                <div className="oz-connect">
+                  <h2>Connect with Ozzie</h2>
+                  <p>Ozzie lives where you do — bring it into your feed, your chats, and your team.</p>
+                  <div className="oz-channels">
+                    {CHANNELS.map((c) => c.live ? (
+                      <a key={c.key} className={`oz-channel ${c.key}`} href={c.href} target="_blank" rel="noopener noreferrer">
+                        <div className="oz-ch-icon">{c.mark}</div>
+                        <div className="oz-ch-body"><b>{c.name}</b>{c.handle && <span className="oz-ch-handle oz-mono">{c.handle}</span>}<div className="oz-note">{c.blurb}</div></div>
+                        <div className="oz-ch-cta">{c.cta} →</div>
+                      </a>
+                    ) : (
+                      <div key={c.key} className={`oz-channel ${c.key} soon`}>
+                        <div className="oz-ch-icon">{c.mark}</div>
+                        <div className="oz-ch-body"><b>{c.name}</b><span className="oz-ch-handle oz-mono">{c.handle || '—'}</span><div className="oz-note">{c.blurb}</div></div>
+                        <div className="oz-ch-cta muted">Coming soon</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
                 <div className="oz-cmd" style={{ textAlign: 'center' }}>
                   <h2>{pro ? "You're on Pro — investigate away." : 'Osiris Pro — $49/mo'}</h2>
                   <p>{pro ? 'Unlimited dossiers, watchlists, and 24/7 monitoring are all yours.' : 'Unlimited full dossiers, the compounding knowledge graph, and 24/7 monitoring with instant alerts.'}</p>
                   {!pro && <button className="oz-btn" onClick={upgrade} disabled={upgrading}>{upgrading ? 'Starting checkout…' : 'Upgrade to Pro →'}</button>}
+                  {!pro && <div className="oz-note" style={{ marginTop: 10, fontSize: 11.5 }}>By subscribing you agree to our <a href="/legal/terms" style={{ color: '#00E5FF' }}>Terms</a> &amp; <a href="/legal/acceptable-use" style={{ color: '#00E5FF' }}>Acceptable Use Policy</a>.</div>}
+                </div>
+                <div className="oz-disclaimer">
+                  Intelligence is compiled from public and third-party sources and provided <b>as-is</b> — it may be incomplete or inaccurate, is <b>not</b> legal advice, and is <b>not</b> a consumer report. Verify before relying on it, and use Ozzie lawfully per our <a href="/legal/acceptable-use">Acceptable Use Policy</a>.
                 </div>
               </div>
             </motion.div>

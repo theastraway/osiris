@@ -18,6 +18,7 @@ const MIND_BASE = process.env.OSIRIS_MIND_BASE_URL || 'https://mindapp.onrender.
 const MIND_KEY = process.env.OSIRIS_MIND_API_KEY || '';
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
 const MODEL = process.env.OZZIE_MODEL || 'openrouter/owl-alpha';
+const FALLBACK = process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku';
 const LOG = `${process.env.OSIRIS_DATA_DIR || '/data'}/social_log.json`;
 
 async function mindQuery(q: string): Promise<string> {
@@ -27,8 +28,17 @@ async function mindQuery(q: string): Promise<string> {
   } catch { return ''; }
 }
 async function owl(prompt: string): Promise<string> {
-  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' }, body: JSON.stringify({ model: MODEL, messages: [{ role: 'user', content: prompt }], temperature: 0.6, max_tokens: 500 }), signal: AbortSignal.timeout(45000) });
-  return (r.ok ? (await r.json()).choices?.[0]?.message?.content?.trim() : '') || '';
+  const call = async (model: string) => {
+    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.6, max_tokens: 500 }),
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    return ((await r.json()).choices?.[0]?.message?.content || '').trim();
+  };
+  try { const t = await call(MODEL); if (t) return t; } catch { /* owl flaked */ }
+  try { return await call(FALLBACK); } catch { return ''; }
 }
 async function readLog(): Promise<unknown[]> { try { return JSON.parse(await fs.readFile(LOG, 'utf8')); } catch { return []; } }
 async function appendLog(e: unknown): Promise<void> { const l = await readLog(); l.unshift(e); try { await fs.mkdir(LOG.replace(/\/[^/]+$/, ''), { recursive: true }); } catch {} await fs.writeFile(LOG, JSON.stringify(l.slice(0, 100))); }

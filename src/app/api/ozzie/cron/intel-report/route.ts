@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse, after } from 'next/server';
 import { sendEmail, alertDestination } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
+import { broadcastDiscord } from '@/lib/discord-broadcast';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 240;
@@ -16,6 +17,7 @@ const MIND_BASE = process.env.OSIRIS_MIND_BASE_URL || 'https://mindapp.onrender.
 const MIND_KEY = process.env.OSIRIS_MIND_API_KEY || '';
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
 const MODEL = process.env.OZZIE_MODEL || 'openrouter/owl-alpha';
+const FALLBACK = process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku';
 
 async function mindQuery(query: string): Promise<string> {
   try {
@@ -27,12 +29,17 @@ async function mindQuery(query: string): Promise<string> {
   } catch { return ''; }
 }
 async function owl(prompt: string, maxTokens = 1500): Promise<string> {
-  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
-    body: JSON.stringify({ model: MODEL, messages: [{ role: 'user', content: prompt }], temperature: 0.3, max_tokens: maxTokens }),
-    signal: AbortSignal.timeout(60000),
-  });
-  return (await r.json()).choices?.[0]?.message?.content?.trim() || '';
+  const call = async (model: string) => {
+    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.3, max_tokens: maxTokens }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    return ((await r.json()).choices?.[0]?.message?.content || '').trim();
+  };
+  try { const t = await call(MODEL); if (t) return t; } catch { /* owl flaked */ }
+  try { return await call(FALLBACK); } catch { return ''; }
 }
 
 // The analytical lenses run against the accumulated graph.
@@ -43,7 +50,9 @@ const LENSES: Array<{ key: string; q: string }> = [
 ];
 
 export async function POST(req: NextRequest) {
-  if (!process.env.CRON_SECRET || req.headers.get('x-cron-secret') !== process.env.CRON_SECRET) {
+  const _cronOk = !!process.env.CRON_SECRET && req.headers.get('x-cron-secret') === process.env.CRON_SECRET;
+  const _n8nOk = !!process.env.OZZIE_N8N_TOKEN && req.headers.get('x-ozzie-service') === process.env.OZZIE_N8N_TOKEN;
+  if (!_cronOk && !_n8nOk) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
   if (!MIND_KEY || !OPENROUTER_KEY) return NextResponse.json({ error: 'not configured' }, { status: 503 });
@@ -68,6 +77,7 @@ export async function POST(req: NextRequest) {
         signal: AbortSignal.timeout(90000),
       });
     } catch { /* best effort */ }
+    await broadcastDiscord('ozzie_intel', `# 🛰️ ${title}\n\n${report}`);
   });
 
   const to = await alertDestination();

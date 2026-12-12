@@ -94,7 +94,7 @@ services:
               12) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=eonet"        -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
               22) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=spaceweather" -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
               32) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=recalls"      -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
-              42) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=reliefweb"     -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
+              42) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=travel_advisories" -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
               52) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=who_don"       -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
             esac
             # autonomous analyst cycle — free (owl + Postgres), every 30 min

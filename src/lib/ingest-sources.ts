@@ -5,7 +5,7 @@
  * volume caps, cursor persistence, and posting to MIND.
  */
 import type { IngestItem, ProvSource } from './ingest-core';
-import { parseGdacs, parseWhoDon, parseReliefweb } from './feed-parsers';
+import { parseGdacs, parseWhoDon, parseReliefweb, parseTravelAdvisories } from './feed-parsers';
 type Item = IngestItem;
 /**
  * Dec 12 2026 (to-do bff4e24d): fetchers no longer keep their own cursor. Each returns the
@@ -141,8 +141,14 @@ async function who_don(): Promise<Item[]> {
   return parseWhoDon(await getJSON('https://www.who.int/api/news/diseaseoutbreaknews?$top=15&$orderby=PublicationDateAndTime%20desc&$select=Title,OverrideTitle,UrlName,ItemDefaultUrl,PublicationDateAndTime,Summary'));
 }
 
-/* ── TIER 2 · ReliefWeb crisis/conflict headlines (UN OCHA). Replaces the gdelt/gdelt_geo news
- *    lenses for the conflict and geopolitical channels (to-do 1103f15e). ── */
+/* ── TIER 1 · U.S. State Dept Level 3/4 travel advisories (armed conflict, terrorism, unrest).
+ *    Replaces the gdelt/gdelt_geo news lenses for the conflict and geopolitical channels (to-do 1103f15e). ── */
+async function travel_advisories(): Promise<Item[]> {
+  return parseTravelAdvisories(await getText('https://travel.state.gov/_res/rss/TAsTWs.xml'));
+}
+
+/* ── TIER 2 · ReliefWeb crisis headlines (UN OCHA). NOT scheduled: the RSS answers 406 "Blocked due
+ *    to bot activity" to Ozzie's User-Agent and the API needs a registered appname. Kept for when one is. ── */
 async function reliefweb(): Promise<Item[]> {
   return parseReliefweb(await getText('https://reliefweb.int/updates/rss.xml?view=headlines'));
 }
@@ -182,6 +188,6 @@ async function eonet(): Promise<Item[]> {
   });
 }
 
-export const SOURCES: Record<string, Fetcher> = { cve, cyber, edgar, contracts, gdelt, quakes, gdelt_health, gdacs, spaceweather, recalls, eonet, gdelt_geo, who_don, reliefweb };
+export const SOURCES: Record<string, Fetcher> = { cve, cyber, edgar, contracts, gdelt, quakes, gdelt_health, gdacs, spaceweather, recalls, eonet, gdelt_geo, who_don, reliefweb, travel_advisories };
 /** Sources whose items can never carry Tier-1/2 provenance: the dispatcher skips them without fetching. */
 export const NO_TIER1_SOURCES = new Set(['gdelt', 'gdelt_health', 'gdelt_geo']);

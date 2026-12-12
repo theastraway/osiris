@@ -9,7 +9,7 @@
  */
 import { NextRequest, NextResponse, after } from 'next/server';
 import { postDocResult } from '@/lib/ingest';
-import { citeSources, sourcesSection } from '@/lib/provenance-cite';
+import { citeSources, sourcesSection, dossierConfidence } from '@/lib/provenance-cite';
 import { sendEmail, alertDestination } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
 import { broadcastDiscord } from '@/lib/discord-broadcast';
@@ -23,12 +23,13 @@ const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
 const MODEL = process.env.OZZIE_MODEL || 'openrouter/owl-alpha';
 const FALLBACK = process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku';
 const CYCLE = Number(process.env.ANALYST_CYCLE || 2);  // entities/cycle — keep run < maxDuration (MIND queries are slow)
+const MIN_CONFIDENCE = Number(process.env.ANALYST_MIN_CONFIDENCE || 0.3);  // thinner dossiers are not published
 
-async function mindQuery(query: string, opts: { mode?: string; retrieveOnly?: boolean } = {}): Promise<string> {
+async function mindQuery(query: string, opts: { mode?: string; retrieveOnly?: boolean; timeoutMs?: number } = {}): Promise<string> {
   try {
     const r = await fetch(`${MIND_BASE}/developer/v1/query`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': MIND_KEY },
-      body: JSON.stringify({ query, mode: opts.mode || 'hybrid', ...(opts.retrieveOnly ? { retrieve_only: true } : {}) }), signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({ query, mode: opts.mode || 'hybrid', ...(opts.retrieveOnly ? { retrieve_only: true } : {}) }), signal: AbortSignal.timeout(opts.timeoutMs || 45000),
     });
     return ((await r.json()) as { response?: string }).response || '';
   } catch { return ''; }
@@ -37,7 +38,9 @@ async function owl(prompt: string, max = 1000): Promise<string> {
   const call = async (model: string) => {
     const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
-      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.25, max_tokens: max }),
+      // reasoning off: the deepseek-v4-flash fallback otherwise spends max_tokens on hidden reasoning
+      // and returns EMPTY content, so no dossier was ever written (same fix as lib/sentinel.ts, Dec 12 2026).
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.25, max_tokens: max, reasoning: { enabled: false } }),
       signal: AbortSignal.timeout(45000),
     });
     if (!r.ok) throw new Error(String(r.status));
@@ -56,11 +59,11 @@ export async function POST(req: NextRequest) {
   if (!MIND_KEY || !OPENROUTER_KEY) return NextResponse.json({ error: 'not configured' }, { status: 503 });
 
   // 1. ask the graph which entities deserve a dossier this cycle
-  const recent = await mindQuery('List the most significant organizations, products, people, vendors, or entities recently added to the intelligence graph (vulnerabilities, sanctions, filings, contracts, events). Return just a comma-separated list of the entity names, most important first.');
+  const recent = await mindQuery('List the most significant organizations, products, people, vendors, or entities recently added to the intelligence graph (vulnerabilities, sanctions, filings, contracts, events). Return just a comma-separated list of the entity names, most important first.', { timeoutMs: 100000 });  // MIND's LLM answer takes 60-90s
   const names = [...new Set(recent.replace(/\n/g, ',').split(/,|;/).map((s) => s.replace(/^[\s\d.\-*•]+/, '').trim()).filter((s) => s.length > 2 && s.length < 80))].slice(0, CYCLE);
 
   const signals: Array<{ entity: string; line: string }> = [];
-  let dossiers = 0, uncited = 0;
+  let dossiers = 0, uncited = 0, thin = 0;
   const writes: Array<Promise<{ ok: boolean; detail: string }>> = [];
   for (const entity of names) {
     // Raw retrieved context (graph + source chunks, no MIND LLM call): it carries the source URLs
@@ -69,12 +72,16 @@ export async function POST(req: NextRequest) {
     if (!known || known.length < 60) continue;
     const dossier = await owl(`You are Ozzie, a senior OSINT analyst. Write/refresh a LIVING DOSSIER (markdown) for "${entity}" from the graph intelligence below. Sections: ## Identity, ## What's Known, ## Cross-Source Connections (which domains link to it — the value), ## Risk Assessment, ## Confidence (0-1). Use only facts in the intelligence below. Be specific. If thin, say so.\n\nGRAPH INTELLIGENCE:\n${known.slice(0, 10000)}`, 1100);
     if (!dossier) continue;
+    dossiers++;
+    // A dossier that says the graph knows nothing (self-rated confidence < MIN_CONFIDENCE) is not
+    // published to the public @ozzie MIND and raises no signal.
+    const conf = dossierConfidence(dossier);
+    if (conf !== null && conf < MIN_CONFIDENCE) { thin++; continue; }
     // @ozzie is a public Featured MIND: a dossier only enters it with the Tier-1/2 sources it rests on.
-    const sources = citeSources(known, entity);
+    const sources = citeSources(known, entity, 8, 3, undefined, dossier);
     if (sources.length) {
       writes.push(postDocResult(`Dossier: ${entity}`, dossier + sourcesSection(sources), ['ozzie', 'dossier', 'entity'], sources));
     } else uncited++;
-    dossiers++;
     if (/cross-source|multiple (domains|sources)|appears in both|linked to/i.test(known + dossier)) {
       const line = (dossier.match(/##\s*Risk Assessment\s*([\s\S]*?)(?:\n##|$)/i)?.[1] || dossier).trim().replace(/\s+/g, ' ').slice(0, 220);
       signals.push({ entity, line });
@@ -100,6 +107,6 @@ export async function POST(req: NextRequest) {
   const results = await Promise.all(writes);
   const written = results.filter((w) => w.ok).length;
   const refused = results.find((w) => !w.ok)?.detail || '';
-  await logRun('analyst', !refused, `dossiers ${dossiers} · written ${written}${uncited ? ` · no Tier-1 citation ${uncited}` : ''}${refused ? ` · MIND: ${refused}` : ''} · signals ${signals.length}${signals.length ? ' (' + signals.map((s) => s.entity).join(', ') + ')' : ''}`);
-  return NextResponse.json({ ok: !refused, evaluated: names.length, dossiers, written, uncited, last_error: refused || undefined, signals: signals.length, emailed });
+  await logRun('analyst', !refused, `dossiers ${dossiers} · written ${written}${thin ? ` · too thin ${thin}` : ''}${uncited ? ` · no Tier-1 citation ${uncited}` : ''}${refused ? ` · MIND: ${refused}` : ''} · signals ${signals.length}${signals.length ? ' (' + signals.map((s) => s.entity).join(', ') + ')' : ''}`);
+  return NextResponse.json({ ok: !refused, evaluated: names.length, dossiers, written, thin, uncited, last_error: refused || undefined, signals: signals.length, emailed });
 }

@@ -7,6 +7,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getState, setCursor, postDocResult } from '@/lib/ingest';
+import { sourceLines } from '@/lib/provenance-cite';
 import { SOURCES, NO_TIER1_SOURCES } from '@/lib/ingest-sources';
 import { parseSeen, nextSeen, selectNew, classifyWrite } from '@/lib/ingest-core';
 import { sense } from '@/lib/preprocess';
@@ -48,7 +49,9 @@ export async function POST(req: NextRequest) {
       if (!raw.provenance.length) { skipped++; handled.push(raw.key); continue; }
       const s = await sense({ title: raw.title, content: raw.content, baseTags: raw.tags });
       if (!s) { dropped++; handled.push(raw.key); continue; }   // below significance → noise
-      const w = await postDocResult(s.title, s.content, s.tags, raw.provenance);
+      // Put the Tier-1/2 source URLs in the document text too, so later retrieval (analyst dossiers,
+      // lib/provenance-cite.ts) can carry them through as provenance (to-do 1103f15e).
+      const w = await postDocResult(s.title, s.content + sourceLines(raw.provenance), s.tags, raw.provenance);
       const kind = classifyWrite(w.status);
       if (kind === 'ok') { written++; handled.push(raw.key); }
       else if (kind === 'reject') { rejected++; lastErr = w.detail; handled.push(raw.key); }

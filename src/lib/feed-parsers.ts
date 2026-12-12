@@ -98,3 +98,35 @@ export function parseReliefweb(xml: string): IngestItem[] {
   }
   return out;
 }
+
+/**
+ * U.S. State Department travel advisories (travel.state.gov, Tier 1 .gov). Level 3 "Reconsider
+ * Travel" and Level 4 "Do Not Travel" advisories issued or updated in the last `maxAgeDays`.
+ * They name armed conflict, terrorism, civil unrest and kidnapping risk by country, so they feed
+ * the conflict and geopolitical channels GDELT used to feed. (ReliefWeb's RSS returns 406
+ * "Blocked due to bot activity" to Ozzie's honest User-Agent, and its API needs a registered
+ * appname, so it is not scheduled.) Key = link + date, so an updated advisory is ingested again.
+ */
+export function parseTravelAdvisories(xml: string, now: number = Date.now(), maxAgeDays = 30, minLevel = 3): IngestItem[] {
+  const out: IngestItem[] = [];
+  for (const e of String(xml || '').split(/<item>/).slice(1)) {
+    const title = strip(one(e, /<title>([\s\S]*?)<\/title>/));
+    const level = Number(title.match(/Level (\d)/)?.[1] || 0);
+    if (level < minLevel) continue;
+    const link = toHttps(decode(one(e, /<link>([\s\S]*?)<\/link>/)));
+    const pub = one(e, /<pubDate>([\s\S]*?)<\/pubDate>/);
+    const t = Date.parse(pub);
+    if (!Number.isFinite(t) || now - t > maxAgeDays * 86400_000) continue;
+    if (!title || !/^https:\/\/travel\.state\.gov\//.test(link)) continue;
+    const country = title.split(' - ')[0].trim();
+    const body = strip(one(e, /<description>([\s\S]*?)<\/description>/)).replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
+    out.push({
+      key: `${link}|${new Date(t).toISOString().slice(0, 10)}`,
+      title: `Travel advisory: ${title}`.slice(0, 120),
+      content: `# ${title}\nCountry: ${country}\nAdvisory level: ${level}\nIssued or updated: ${pub}\n${link}\n\n${body.slice(0, 1600)}\n\nSource: U.S. Department of State travel advisories. Entity types: location, event, conflict, organization.`,
+      tags: ['ozzie', 'ingest', 'state-dept', 'travel-advisory', 'geopolitical', 'conflict', `level-${level}`],
+      provenance: src(link, title, 'U.S. Department of State', new Date(t).toISOString()),
+    });
+  }
+  return out;
+}

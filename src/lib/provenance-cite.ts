@@ -61,16 +61,68 @@ export function extractUrls(text: string): string[] {
   return out;
 }
 
-/** Provenance for a derived document: the allowlisted sources found in its evidence, capped. */
-export function citeSources(evidence: string, subject: string, max = 8): ProvSource[] {
-  const out: ProvSource[] = [];
-  for (const url of extractUrls(evidence)) {
-    const publisher = publisherFor(url);
-    if (!publisher) continue;
+/** CVE ids named in a text, deduped in order. */
+export function cveIds(text: string): string[] {
+  return [...new Set((String(text || '').match(/\bCVE-\d{4}-\d{4,7}\b/g) || []))];
+}
+
+/**
+ * Provenance for a derived document: the allowlisted source URLs found in its evidence, then the
+ * NVD record page of each CVE the evidence names (NVD publishes one at a fixed URL for every CVE,
+ * and documents ingested before Dec 12 2026 carry the CVE id but not the link). Capped.
+ */
+export function citeSources(evidence: string, subject: string, max = 8, maxCves = 3, window = NEAR_WINDOW, mentionedIn?: string): ProvSource[] {
+  const text = String(evidence || '').replace(/\\\//g, '/').replace(/http:\/\//gi, 'https://');
+  const out: ProvSource[] = []; const seen = new Set<string>();
+  const add = (url: string, publisher: string) => {
+    if (out.length >= max || seen.has(url)) return;
+    seen.add(url);
     out.push({ source_url: url, title: `${subject} - ${publisher} record`.slice(0, 300), publisher });
-    if (out.length >= max) break;
+  };
+  // A source only backs the dossier when the subject is named near it in the evidence. Retrieval
+  // returns neighbouring documents too, and citing an unrelated CVE page would launder a dossier
+  // past the Featured-MIND gate (seen live on Dec 12 2026: "Dossier: Afghanistan" cited 3 CVEs).
+  // A CVE record is only cited when the derived document itself names that CVE (the graph lists
+  // CVEs side by side, so "near" alone admits neighbours the dossier never discusses).
+  const named = mentionedIn === undefined ? null : new Set(cveIds(mentionedIn));
+  const cveOk = (s: string) => { const id = s.match(/CVE-\d{4}-\d{4,7}/)?.[0]; return !id || !named || named.has(id); };
+  for (const url of extractUrls(text)) {
+    const publisher = publisherFor(url);
+    if (publisher && near(text, url, subject, window) && cveOk(url)) add(url, publisher);
+  }
+  for (const id of cveIds(text)) {
+    if (out.length >= max || maxCves <= 0) break;
+    if (!near(text, id, subject, window) || !cveOk(id)) continue;
+    add(`https://nvd.nist.gov/vuln/detail/${id}`, 'NIST National Vulnerability Database'); maxCves--;
   }
   return out;
+}
+
+export const NEAR_WINDOW = 1200;
+
+/** True when `subject` (case-insensitive) appears within `window` chars of any occurrence of `needle`. */
+export function near(text: string, needle: string, subject: string, window = NEAR_WINDOW): boolean {
+  const s = String(subject || '').trim().toLowerCase();
+  if (!s) return false;
+  const lower = text.toLowerCase(); const n = needle.toLowerCase();
+  if (n.includes(s)) return true;               // the source IS the subject (e.g. its own CVE page)
+  for (let i = lower.indexOf(n); i !== -1; i = lower.indexOf(n, i + 1)) {
+    if (lower.slice(Math.max(0, i - window), i + n.length + window).includes(s)) return true;
+  }
+  return false;
+}
+
+/** Confidence the dossier gives itself ("## Confidence ... 0.1"), or null when it states none. */
+export function dossierConfidence(dossier: string): number | null {
+  const sec = (String(dossier || '').split(/##\s*Confidence/i)[1] || '').replace(/\(\s*0\s*-\s*1\s*\)/, '');
+  const m = sec.match(/\b(0(?:\.\d+)?|1(?:\.0+)?)\b/);
+  return m ? Number(m[1]) : null;
+}
+
+/** "Source record" lines appended to an ingested document so its URLs survive into retrieval. */
+export function sourceLines(sources: ProvSource[]): string {
+  if (!sources.length) return '';
+  return '\n\n' + sources.map((s) => `Source record (${s.publisher}): ${s.source_url}`).join('\n');
 }
 
 /** Markdown "## Sources" block so a reader of the public dossier sees what backs it. */

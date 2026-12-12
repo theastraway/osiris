@@ -25,6 +25,7 @@ services:
         required: false
     environment:
       - NODE_OPTIONS=--dns-result-order=ipv4first
+      - UV_THREADPOOL_SIZE=16                 # Dec 3 2026: DNS stalls must not starve the libuv pool (to-do 42aa14ff)
       - NODE_ENV=production
       - PORT=3000
       - HOSTNAME=0.0.0.0
@@ -87,9 +88,14 @@ services:
               05) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=cve"       -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
               10|40) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=edgar"    -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
               15) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=cyber"     -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
-              25|55) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=gdelt"    -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
               35) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=quakes"    -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
               50) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=contracts" -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
+              02) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=gdacs"        -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
+              12) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=eonet"        -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
+              22) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=spaceweather" -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
+              32) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=recalls"      -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
+              42) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=travel_advisories" -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
+              52) curl -s -X POST "http://osiris:3000/api/ozzie/ingest?source=who_don"       -H "X-Cron-Secret: $$CRON_SECRET" || true ;;
             esac
             # autonomous analyst cycle — free (owl + Postgres), every 30 min
             case "$${now#*:}" in

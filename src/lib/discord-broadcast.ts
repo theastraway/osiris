@@ -1,0 +1,42 @@
+/**
+ * Broadcast Ozzie's intelligence into the community Discord via channel webhooks.
+ * Webhooks (not the bot token) keep this credential-light: each channel has its own
+ * URL in env. No-ops if a webhook isn't configured, so it's safe to leave unset.
+ *   ozzie_intel → #ozzie-intel  ·  signals → #signals  ·  daily_brief → #daily-brief
+ */
+type Channel = 'ozzie_intel' | 'signals' | 'daily_brief';
+
+const HOOKS: Record<Channel, string | undefined> = {
+  ozzie_intel: process.env.DISCORD_WEBHOOK_OZZIE_INTEL,
+  signals: process.env.DISCORD_WEBHOOK_SIGNALS || process.env.DISCORD_WEBHOOK_OZZIE_INTEL,
+  daily_brief: process.env.DISCORD_WEBHOOK_DAILY_BRIEF,
+};
+
+/** Split content on paragraph/line boundaries into Discord-sized (<2000 char) chunks. */
+function chunk(text: string, max = 1900): string[] {
+  const out: string[] = [];
+  let buf = '';
+  for (const line of text.split('\n')) {
+    const piece = line.length > max ? line.slice(0, max) : line;
+    if ((buf + '\n' + piece).length > max) { if (buf) out.push(buf); buf = piece; }
+    else { buf = buf ? buf + '\n' + piece : piece; }
+  }
+  if (buf) out.push(buf);
+  return out.slice(0, 5); // never flood a channel
+}
+
+export async function broadcastDiscord(channel: Channel, content: string): Promise<boolean> {
+  const url = HOOKS[channel];
+  if (!url || !content.trim()) return false;
+  try {
+    for (const part of chunk(content)) {
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: part, allowed_mentions: { parse: [] } }),
+        signal: AbortSignal.timeout(20000),
+      });
+    }
+    return true;
+  } catch { return false; }
+}

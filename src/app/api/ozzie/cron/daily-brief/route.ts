@@ -3,7 +3,7 @@
  * Ozzie's morning intelligence brief: pull recent KG activity → owl synthesises
  * → email the brief (Resend) → persist to the @ozzie MIND graph.
  */
-import { NextRequest, NextResponse, after } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
 
@@ -47,15 +47,8 @@ export async function POST(req: NextRequest) {
   const html = `<div style="font-family:system-ui,sans-serif;max-width:640px"><h2>🛰️ Ozzie Daily Intelligence Brief — ${date}</h2><pre style="white-space:pre-wrap;font-family:inherit;line-height:1.6">${brief.replace(/</g, '&lt;')}</pre><hr/><small>Osiris · osiris.theastraway.com</small></div>`;
   const sent = await sendEmail(BRIEF_EMAIL, `🛰️ Ozzie Daily Brief — ${date}`, html, brief);
 
-  after(async () => {
-    try {
-      await fetch(`${MIND_BASE}/developer/v1/documents`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': MIND_KEY },
-        body: JSON.stringify({ title: `Ozzie Daily Brief - ${date}`, content: brief, source: 'Ozzie daily brief', tags: ['ozzie', 'brief', 'daily'] }),
-        signal: AbortSignal.timeout(60000),
-      });
-    } catch { /* best effort */ }
-  });
+  // Not written back to the public @ozzie MIND: a brief is model synthesis with no
+  // cited sources, so the Featured-MIND provenance gate rejects it (to-do a11fbeb7).
 
   await logRun('daily-brief', true, `brief ${brief.length} chars · emailed ${sent}`);
   return NextResponse.json({ ok: true, emailed: sent, date, brief_chars: brief.length });

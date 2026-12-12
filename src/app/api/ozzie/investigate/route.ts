@@ -12,7 +12,7 @@
  *  No fabricated facts: every claim traces to a tool observation.
  * ═══════════════════════════════════════════════════════════════
  */
-import { NextRequest, NextResponse, after } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { verifySession, PRO_COOKIE, FREE_COOKIE, FREE_DAILY, readFreeUsage, signFreeUsage, gateDossier } from '@/lib/billing';
 
 export const dynamic = 'force-dynamic';
@@ -55,16 +55,9 @@ async function mindQuery(query: string): Promise<string> {
   } catch { return 'MIND query failed'; }
 }
 
-async function mindSaveDossier(title: string, content: string): Promise<void> {
-  if (!MIND_KEY) return;
-  try {
-    await fetch(`${MIND_BASE}/developer/v1/documents`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': MIND_KEY },
-      body: JSON.stringify({ title, content, source: 'Ozzie investigation', tags: ['ozzie', 'dossier', 'osint'] }),
-      signal: AbortSignal.timeout(90000),
-    });
-  } catch { /* best-effort background persist */ }
-}
+/* A user's investigation is never written into the public @ozzie MIND: the target
+   (a person, company or domain) is the user's business, and the dossier is model
+   synthesis without Tier-1 provenance (to-do a11fbeb7, Dec 12 2026). */
 
 async function llm(messages: Array<{ role: string; content: string }>, maxTokens = 700): Promise<string> {
   const tryModel = async (model: string) => {
@@ -142,12 +135,9 @@ export async function POST(req: NextRequest) {
     { role: 'user', content: `Write the final intelligence dossier on "${target}" as MARKDOWN ONLY (no JSON, no code fences). Use these sections: ## Summary, ## Findings (cite the tool + value behind each fact), ## Risk Flags, ## Sources. Base every claim strictly on the observations above; if something is unknown, say so.` },
   ], 1400);
 
-  const title = `Ozzie Dossier - ${target} - ${new Date().toISOString().slice(0, 10)}`;
-  after(async () => { await mindSaveDossier(title, dossier); });
-
   // Pro/service → full dossier. Free → summary only, findings + risk flags gated.
   if (isPro) {
-    return NextResponse.json({ target, dossier, locked: false, persisted_to_mind: Boolean(MIND_KEY), steps: trace.length, trace });
+    return NextResponse.json({ target, dossier, locked: false, persisted_to_mind: false, steps: trace.length, trace });
   }
   const gated = gateDossier(dossier);
   const res = NextResponse.json({
@@ -158,7 +148,7 @@ export async function POST(req: NextRequest) {
     locked_risk_flags: gated.lockedRiskFlags,
     remaining: Math.max(FREE_DAILY - (free!.n + 1), 0),
     upgrade: '/ozzie',
-    persisted_to_mind: Boolean(MIND_KEY),
+    persisted_to_mind: false,
     steps: trace.length,
   });
   res.cookies.set(FREE_COOKIE, signFreeUsage({ d: free!.d, n: free!.n + 1 }), { httpOnly: true, secure: true, sameSite: 'lax', path: '/', maxAge: 2 * 86400 });

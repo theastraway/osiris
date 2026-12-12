@@ -6,8 +6,9 @@
  * project — the KG is the product. Volume is capped to keep credit burn sane.
  */
 import { NextRequest, NextResponse } from 'next/server';
-import { getState, setCursor, postDoc } from '@/lib/ingest';
-import { SOURCES } from '@/lib/ingest-sources';
+import { getState, setCursor, postDocResult } from '@/lib/ingest';
+import { SOURCES, NO_TIER1_SOURCES } from '@/lib/ingest-sources';
+import { parseSeen, nextSeen, selectNew, classifyWrite } from '@/lib/ingest-core';
 import { sense } from '@/lib/preprocess';
 import { logRun } from '@/lib/runlog';
 
@@ -18,28 +19,52 @@ const CAP = Number(process.env.INGEST_CAP || 4);        // docs written to MIND/
 const PRE_CAP = Number(process.env.INGEST_PRE_CAP || 8); // raw items run through Sense/run
 
 export async function POST(req: NextRequest) {
-  if (!process.env.CRON_SECRET || req.headers.get('x-cron-secret') !== process.env.CRON_SECRET) {
+  const cronOk = !!process.env.CRON_SECRET && req.headers.get('x-cron-secret') === process.env.CRON_SECRET;
+  const n8nOk = !!process.env.OZZIE_N8N_TOKEN && req.headers.get('x-ozzie-service') === process.env.OZZIE_N8N_TOKEN;
+  if (!cronOk && !n8nOk) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
   const source = req.nextUrl.searchParams.get('source') || '';
   const fetcher = SOURCES[source];
   if (!fetcher) return NextResponse.json({ error: 'unknown source', available: Object.keys(SOURCES) }, { status: 400 });
 
-  try {
-    const prev = (await getState())[source] || '';
-    const { items, cursor } = await fetcher(prev);
+  // Featured-MIND standard: @ozzie only takes Tier-1/2 sourced documents. News/GDACS feeds have
+  // none, so do not even fetch them (GDELT also connect-times out from this droplet).
+  if (NO_TIER1_SOURCES.has(source)) {
+    await logRun(`ingest:${source}`, true, 'skipped · source has no Tier-1/2 provenance (public Featured MIND standard)');
+    return NextResponse.json({ ok: true, source, skipped: 'no_tier1_provenance' });
+  }
 
-    let dropped = 0, written = 0;
-    for (const raw of items.slice(0, PRE_CAP)) {
+  try {
+    const prev = parseSeen((await getState())[source]);
+    const items = await fetcher();
+    const fresh = selectNew(items, prev);
+
+    // Only keys that were actually handled become "seen". Items past PRE_CAP, and items whose
+    // write failed for a transient/account reason, stay unseen and are retried next run.
+    const handled: string[] = [];
+    let dropped = 0, written = 0, skipped = 0, rejected = 0, failed = 0, lastErr = '';
+    for (const raw of fresh.slice(0, PRE_CAP)) {
+      if (!raw.provenance.length) { skipped++; handled.push(raw.key); continue; }
       const s = await sense({ title: raw.title, content: raw.content, baseTags: raw.tags });
-      if (!s) { dropped++; continue; }                  // below significance → noise, not ingested
-      if (await postDoc(s.title, s.content, s.tags)) written++;   // structured, entity-rich → MIND KG
+      if (!s) { dropped++; handled.push(raw.key); continue; }   // below significance → noise
+      const w = await postDocResult(s.title, s.content, s.tags, raw.provenance);
+      const kind = classifyWrite(w.status);
+      if (kind === 'ok') { written++; handled.push(raw.key); }
+      else if (kind === 'reject') { rejected++; lastErr = w.detail; handled.push(raw.key); }
+      else { failed++; lastErr = w.detail; break; }               // quota/credits/5xx/network: stop, retry next run
       if (written >= CAP) break;
     }
-    if (cursor && cursor !== prev) await setCursor(source, cursor);
-    await logRun(`ingest:${source}`, true, `found ${items.length} · written ${written} · dropped ${dropped}`);
-    return NextResponse.json({ ok: true, source, found: items.length, written, dropped_as_noise: dropped });
+    const next = nextSeen(prev, handled);
+    if (next !== prev.join('|')) await setCursor(source, next);
+    const ok = failed === 0 && !(rejected > 0 && written === 0);
+    const summary = `found ${items.length} · new ${fresh.length} · written ${written} · dropped ${dropped}`
+      + (skipped ? ` · no-provenance ${skipped}` : '') + (rejected ? ` · rejected ${rejected}` : '')
+      + (failed ? ` · write failed` : '') + (lastErr ? ` · MIND: ${lastErr}` : '');
+    await logRun(`ingest:${source}`, ok, summary);
+    return NextResponse.json({ ok, source, found: items.length, new: fresh.length, written, dropped_as_noise: dropped, skipped_no_provenance: skipped, rejected, failed, last_error: lastErr || undefined });
   } catch (e) {
+    await logRun(`ingest:${source}`, false, `error · ${(e as Error).message}`);
     return NextResponse.json({ ok: false, source, error: (e as Error).message }, { status: 502 });
   }
 }

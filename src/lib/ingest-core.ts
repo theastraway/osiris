@@ -66,3 +66,14 @@ export function errorSummary(status: number, body: string): string {
   } catch { msg = body; }
   return `${status} ${String(msg || '').replace(/\s+/g, ' ').trim()}`.slice(0, 160);
 }
+
+/**
+ * True when every source carries what MIND's Featured-MIND provenance gate checks
+ * (an http(s) source_url, a title and a publisher) and there is at least one.
+ * postDocResult refuses locally when this is false, so a write that MIND would
+ * reject with 422 never spends a request (to-do a11fbeb7, Dec 12 2026).
+ */
+export function hasProvenance(p: ProvSource[] | undefined | null): boolean {
+  if (!Array.isArray(p) || !p.length) return false;
+  return p.every((x) => !!x && /^https?:\/\/[^\s/]+/i.test(String(x.source_url || '')) && !!String(x.title || '').trim() && !!String(x.publisher || '').trim());
+}

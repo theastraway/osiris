@@ -5,7 +5,7 @@
  * intelligence report, saves it to the graph (tag ozzie/report), and emails it.
  * This is what turns the raw 24/7 ingestion into a sellable intelligence product.
  */
-import { NextRequest, NextResponse, after } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { sendEmail, alertDestination } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
 
@@ -58,17 +58,9 @@ export async function POST(req: NextRequest) {
     `You are Ozzie, a senior OSINT analyst. Write a concise, analyst-grade INTELLIGENCE REPORT (markdown) for ${date} from the graph findings below. Sections:\n## Executive Summary\n## Top Developments\n## Cross-Source Connections (the highest-value leads — be specific about which entities link which domains)\n## Emerging Risks\n## Recommended Watch Items\nBase everything strictly on the findings; if a lens is thin, say so briefly. No preamble.\n\n[DEVELOPMENTS]\n${findings.developments || '(none)'}\n\n[CROSS-SOURCE CONNECTIONS]\n${findings.connections || '(none)'}\n\n[EMERGING RISKS]\n${findings.risks || '(none)'}`,
   );
 
-  // 3. Persist the report to the graph + email it.
+  // 3. Email the report. It is not written back to the public @ozzie MIND: a report is
+  // model synthesis with no cited sources, so the provenance gate rejects it (to-do a11fbeb7).
   const title = `Ozzie Intelligence Report — ${date}`;
-  after(async () => {
-    try {
-      await fetch(`${MIND_BASE}/developer/v1/documents`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': MIND_KEY },
-        body: JSON.stringify({ title, content: report, source: 'Ozzie report', tags: ['ozzie', 'report', 'intelligence'] }),
-        signal: AbortSignal.timeout(90000),
-      });
-    } catch { /* best effort */ }
-  });
 
   const to = await alertDestination();
   let emailed = false;

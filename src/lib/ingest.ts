@@ -5,7 +5,7 @@
  * extraction + linking. Volume is capped per run so we never flood ingestion.
  */
 import fs from 'fs/promises';
-import { errorSummary, type ProvSource } from './ingest-core';
+import { errorSummary, hasProvenance, type ProvSource } from './ingest-core';
 
 const DIR = process.env.OSIRIS_DATA_DIR || '/data';
 const STATE_PATH = `${DIR}/ingest_state.json`;
@@ -31,9 +31,11 @@ export interface WriteResult { ok: boolean; status: number; detail: string }
  */
 export async function postDocResult(title: string, content: string, tags: string[], provenance?: ProvSource[]): Promise<WriteResult> {
   if (!MIND_KEY) return { ok: false, status: 0, detail: 'OSIRIS_MIND_API_KEY not set' };
+  // Public Featured MIND: no cited Tier-1/2 source, no write. Refuse locally (same 422
+  // MIND would answer) instead of spending a request on a guaranteed rejection.
+  if (!hasProvenance(provenance)) return { ok: false, status: 422, detail: '422 not sent: no provenance (public @ozzie needs cited Tier-1/2 sources)' };
   try {
-    const body: Record<string, unknown> = { title, content, source: 'Ozzie ingestion', tags };
-    if (provenance && provenance.length) body.provenance = provenance;
+    const body: Record<string, unknown> = { title, content, source: 'Ozzie ingestion', tags, provenance };
     const r = await fetch(`${MIND_BASE}/developer/v1/documents`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': MIND_KEY },
@@ -55,13 +57,4 @@ export async function postDocResult(title: string, content: string, tags: string
 /** Boolean form kept for existing callers (analyst dossiers). */
 export async function postDoc(title: string, content: string, tags: string[], provenance?: ProvSource[]): Promise<boolean> {
   return (await postDocResult(title, content, tags, provenance)).ok;
-}
-
-/** Ingest a capped batch sequentially; returns how many landed. */
-export async function ingestBatch(items: Array<{ title: string; content: string; tags: string[] }>, cap = 10): Promise<number> {
-  let n = 0;
-  for (const it of items.slice(0, cap)) {
-    if (await postDoc(it.title, it.content, it.tags)) n++;
-  }
-  return n;
 }

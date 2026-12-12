@@ -5,13 +5,14 @@
  * volume caps, cursor persistence, and posting to MIND.
  */
 import type { IngestItem, ProvSource } from './ingest-core';
+import { parseGdacs, parseWhoDon, parseReliefweb } from './feed-parsers';
 type Item = IngestItem;
 /**
  * Dec 12 2026 (to-do bff4e24d): fetchers no longer keep their own cursor. Each returns the
  * CURRENT feed as keyed items with Tier-1/2 provenance; the dispatcher dedupes them against
  * one seen-set and only marks an item seen once it was handled. (The old cve/edgar string
  * cursors compared "CVE-2026-140097" <= "CVE-2026-9869" as text and blocked every new id.)
- * provenance [] = the feed has no allowlisted Tier-1/2 source (GDELT news, GDACS), so the
+ * provenance [] = the feed has no allowlisted Tier-1/2 source (GDELT news), so the
  * item cannot enter the public @ozzie Featured MIND and the dispatcher skips it.
  */
 export type Fetcher = () => Promise<Item[]>;
@@ -129,20 +130,21 @@ async function contracts(): Promise<Item[]> {
   return items;
 }
 
-/* ── TIER 2 · global disaster alerts (GDACS). gdacs.org (EC JRC / UN OCHA) is not on MIND's
- *    allowlist yet, so no provenance → skipped until it is. ── */
+/* ── TIER 1 · global disaster alerts, Orange/Red only (GDACS, EC JRC + UN OCHA).
+ *    gdacs.org is Tier 1 Intergovernmental on MIND's allowlist since MINDapp PR 3470 (to-do 1103f15e). ── */
 async function gdacs(): Promise<Item[]> {
-  const xml = await getText('https://www.gdacs.org/xml/rss.xml');
-  const items: Item[] = [];
-  for (const e of xml.split(/<item>/).slice(1)) {
-    const title = (e.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, '').trim();
-    const link = (e.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '').trim();
-    const pub = (e.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '').trim();
-    const desc = (e.match(/<description>([\s\S]*?)<\/description>/)?.[1] || '').replace(/<!\[CDATA\[|\]\]>|<[^>]+>/g, '').trim();
-    if (!title) continue;
-    items.push({ key: link || title, title: `Disaster: ${title}`.slice(0, 120), content: `# ${title}\n${pub}\n${link}\n\n${desc.slice(0, 600)}\n\nSource: GDACS (Global Disaster Alert and Coordination System). Types: earthquake, flood, tropical cyclone, volcano, drought. Entity types: event, location.`, tags: ['ozzie', 'ingest', 'gdacs', 'disaster', 'event'], provenance: [] });
-  }
-  return items;
+  return parseGdacs(await getText('https://www.gdacs.org/xml/rss.xml'));
+}
+
+/* ── TIER 1 · WHO Disease Outbreak News. Replaces the gdelt_health news lens (to-do 1103f15e). ── */
+async function who_don(): Promise<Item[]> {
+  return parseWhoDon(await getJSON('https://www.who.int/api/news/diseaseoutbreaknews?$top=15&$orderby=PublicationDateAndTime%20desc&$select=Title,OverrideTitle,UrlName,ItemDefaultUrl,PublicationDateAndTime,Summary'));
+}
+
+/* ── TIER 2 · ReliefWeb crisis/conflict headlines (UN OCHA). Replaces the gdelt/gdelt_geo news
+ *    lenses for the conflict and geopolitical channels (to-do 1103f15e). ── */
+async function reliefweb(): Promise<Item[]> {
+  return parseReliefweb(await getText('https://reliefweb.int/updates/rss.xml?view=headlines'));
 }
 
 /* ── TIER 2 · space weather — solar storms (NOAA SWPC) ── */
@@ -180,6 +182,6 @@ async function eonet(): Promise<Item[]> {
   });
 }
 
-export const SOURCES: Record<string, Fetcher> = { cve, cyber, edgar, contracts, gdelt, quakes, gdelt_health, gdacs, spaceweather, recalls, eonet, gdelt_geo };
+export const SOURCES: Record<string, Fetcher> = { cve, cyber, edgar, contracts, gdelt, quakes, gdelt_health, gdacs, spaceweather, recalls, eonet, gdelt_geo, who_don, reliefweb };
 /** Sources whose items can never carry Tier-1/2 provenance: the dispatcher skips them without fetching. */
-export const NO_TIER1_SOURCES = new Set(['gdelt', 'gdelt_health', 'gdelt_geo', 'gdacs']);
+export const NO_TIER1_SOURCES = new Set(['gdelt', 'gdelt_health', 'gdelt_geo']);

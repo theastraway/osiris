@@ -28,7 +28,9 @@ const JOBS = [
   { key: 'ingest:cve', name: 'Ingest · CVE/NVD', cadence: 'hourly :05', cat: 'ingestion', path: '/api/ozzie/ingest?source=cve' },
   { key: 'ingest:cyber', name: 'Ingest · CISA KEV', cadence: 'hourly :15', cat: 'ingestion', path: '/api/ozzie/ingest?source=cyber' },
   { key: 'ingest:edgar', name: 'Ingest · SEC EDGAR', cadence: '2×/hr', cat: 'ingestion', path: '/api/ozzie/ingest?source=edgar' },
-  { key: 'ingest:gdelt', name: 'Ingest · GDELT', cadence: '2×/hr', cat: 'ingestion', path: '/api/ozzie/ingest?source=gdelt' },
+  { key: 'ingest:gdacs', name: 'Ingest · GDACS (Orange/Red)', cadence: 'hourly :02', cat: 'ingestion', path: '/api/ozzie/ingest?source=gdacs' },
+  { key: 'ingest:reliefweb', name: 'Ingest · ReliefWeb (UN OCHA)', cadence: 'hourly :42', cat: 'ingestion', path: '/api/ozzie/ingest?source=reliefweb' },
+  { key: 'ingest:who_don', name: 'Ingest · WHO Outbreak News', cadence: 'hourly :52', cat: 'ingestion', path: '/api/ozzie/ingest?source=who_don' },
   { key: 'ingest:quakes', name: 'Ingest · USGS', cadence: 'hourly :35', cat: 'ingestion', path: '/api/ozzie/ingest?source=quakes' },
   { key: 'ingest:contracts', name: 'Ingest · USAspending', cadence: 'hourly :50', cat: 'ingestion', path: '/api/ozzie/ingest?source=contracts' },
 ];

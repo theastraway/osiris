@@ -28,8 +28,8 @@ export async function POST(req: NextRequest) {
   const fetcher = SOURCES[source];
   if (!fetcher) return NextResponse.json({ error: 'unknown source', available: Object.keys(SOURCES) }, { status: 400 });
 
-  // Featured-MIND standard: @ozzie only takes Tier-1/2 sourced documents. News/GDACS feeds have
-  // none, so do not even fetch them (GDELT also connect-times out from this droplet).
+  // Featured-MIND standard: @ozzie only takes Tier-1/2 sourced documents. GDELT news has none,
+  // so do not even fetch it (GDELT also 429s this droplet). who_don/reliefweb/gdacs replace it.
   if (NO_TIER1_SOURCES.has(source)) {
     await logRun(`ingest:${source}`, true, 'skipped · source has no Tier-1/2 provenance (public Featured MIND standard)');
     return NextResponse.json({ ok: true, source, skipped: 'no_tier1_provenance' });

@@ -9,6 +9,8 @@
  */
 import fs from 'fs/promises';
 import { orFetch, errText } from './openrouter';
+import { fireSources, gatePublicPost } from './provenance-cite';
+import type { ProvSource } from './ingest-core';
 import { lowSignalReason, selectFires, LOW_SEV_MARGIN, DEFAULT_SELECT, type SelectConfig } from './sentinel-quality';
 
 const DIR = process.env.OSIRIS_DATA_DIR || '/data';
@@ -125,7 +127,7 @@ export const FUSION_CHANNEL = 'black-swan';
 export const DIGEST_CHANNEL = 'daily-intel-digest';
 
 export interface Analysis { means: string; matters: string; watch: string; }
-export interface Fire { channel: string; severity: Sev; headline: string; pattern: string; entities: string[]; confidence: number; analysis?: Analysis; }
+export interface Fire { channel: string; severity: Sev; headline: string; pattern: string; entities: string[]; confidence: number; analysis?: Analysis; sources?: ProvSource[]; discord?: 'posted' | 'held' | 'failed' | 'no-hook'; }
 
 /* ── helpers ── */
 const SNAPSHOT_QUERY = 'Summarize the most significant intelligence in the graph from the most recent ingestion: actively-exploited vulnerabilities, notable companies/organizations/people, geopolitical and disaster events, and — most importantly — any CROSS-SOURCE connections where one entity or event links to others across different domains. Be specific with names, counts, and the connections.';
@@ -382,11 +384,20 @@ function format(f: Fire): string {
     : '';
   return `${SEV_EMOJI[f.severity]} **${f.severity.toUpperCase()} — ${f.headline}**\n🔗 **Pattern:** ${f.pattern}${analysis}${ents}\n*Confidence ${conf}% · Ozzie Sentinel · analyzed + cross-referenced from MIND*`;
 }
-export async function postFire(f: Fire): Promise<boolean> {
+/**
+ * Post one fire to its Discord channel, only when it is grounded (to-do 07f6e32b): the fire
+ * needs a Tier-1/2 source from the snapshot it was raised on, tied to one of its entities.
+ * An ungrounded fire is held (kept in the feed with discord='held', never posted).
+ */
+export async function postFire(f: Fire, snap = ''): Promise<boolean> {
   const url = hooks()[f.channel];
-  if (!url) return false;
+  if (!url) { f.discord = 'no-hook'; return false; }
+  f.sources = fireSources(f, snap);
+  const gate = gatePublicPost(format(f), f.sources);
+  if (!gate.post) { f.discord = 'held'; return false; }
   try {
-    await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: format(f), allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15000) });
-    return true;
-  } catch { return false; }
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: gate.content.slice(0, 1990), allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15000) });
+    f.discord = r.ok ? 'posted' : 'failed';
+    return r.ok;
+  } catch { f.discord = 'failed'; return false; }
 }

@@ -71,6 +71,8 @@ export async function POST(req: NextRequest) {
   const title = `Ozzie Intelligence Report — ${date}`;
   // Not written back to the public @ozzie MIND: a report is model synthesis with no
   // cited sources, so the provenance gate rejects it (to-do a11fbeb7).
+  // Public Discord is grounding-gated (provenance-cite gatePublicPost): this model synthesis has no
+  // Tier-1/2 sources, so it is held there unless OZZIE_DISCORD_ALLOW_UNSOURCED=1 (to-do 07f6e32b).
   after(() => broadcastDiscord('ozzie_intel', `# 🛰️ ${title}\n\n${report}`));
 
   const to = await alertDestination();

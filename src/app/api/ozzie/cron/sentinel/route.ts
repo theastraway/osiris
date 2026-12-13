@@ -44,7 +44,8 @@ export async function POST(req: NextRequest) {
   await Promise.all(fires.map(async (f) => { f.analysis = await analyzeFire(f, snap).catch(() => undefined); }));
 
   let posted = 0;
-  for (const f of fires) { if (await postFire(f)) posted++; }
+  for (const f of fires) { if (await postFire(f, snap)) posted++; }
+  const held = fires.filter((f) => f.discord === 'held').length;
 
   // Persist to the feed (powers the web/console view). Alerts are not written back
   // into the public @ozzie MIND: they are model inference, not cited sources.
@@ -57,12 +58,12 @@ export async function POST(req: NextRequest) {
   const evals = CATEGORIES.length + 1;
   const broken = h.answered === 0;
   // Counts first (the run log truncates long lines; self-review parses these fields).
-  const head = `candidates ${candidates.length} · fired ${posted} · proposed ${h.proposed} · below-floor ${h.belowFloor} · low-signal ${h.lowSignal} · suppressed ${suppressed} · llm ${h.answered}/${h.calls}`;
+  const head = `candidates ${candidates.length} · fired ${posted} · held-unsourced ${held} · proposed ${h.proposed} · below-floor ${h.belowFloor} · low-signal ${h.lowSignal} · suppressed ${suppressed} · llm ${h.answered}/${h.calls}`;
   const chans = fires.length ? ` · (${fires.map((f) => f.channel).join(', ')})` : '';
   const degraded = !broken && h.calls > 0 && h.answered / h.calls < 0.8 ? ` · DEGRADED: ${h.errors[0] || 'empty replies'}` : '';
   const why = broken
     ? `BROKEN: 0/${h.calls} LLM calls answered · ${h.errors[0] || 'no reply'} · ${head}`
     : `${head}${candidates.length === 0 ? ' · no-signal' : ''}${degraded}${chans}`;
   await logRun('sentinel', !broken, why);
-  return NextResponse.json({ ok: !broken, broken, snapshot: true, evals, candidates: candidates.length, fired: posted, suppressed, channels: fires.map((f) => `${f.severity}:${f.channel}`), llm: h });
+  return NextResponse.json({ ok: !broken, broken, snapshot: true, evals, candidates: candidates.length, fired: posted, held, suppressed, channels: fires.map((f) => `${f.severity}:${f.channel}`), llm: h });
 }

@@ -97,7 +97,7 @@ test('analyst publishes dossiers to @ozzie and Discord only when ANALYST_PUBLISH
   const gate = s.lastIndexOf('if (!PUBLISH) held++;', write);
   assert.ok(write > 0 && gate > 0 && write - gate < 120, 'postDocResult must sit behind the PUBLISH gate');
   const discord = s.indexOf('broadcastDiscord(');
-  const dGate = s.lastIndexOf('if (PUBLISH && signals.length)', discord);
+  const dGate = s.lastIndexOf('if (PUBLISH && cited.length)', discord);
   assert.ok(discord > 0 && dGate > 0 && discord - dGate < 400, 'Discord broadcast must sit behind the PUBLISH gate');
 });
 

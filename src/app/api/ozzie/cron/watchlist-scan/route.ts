@@ -42,6 +42,8 @@ export async function POST(req: NextRequest) {
   const rows = results.map((x) => `<li><b>${x.target}</b>: ${x.summary.replace(/</g, '&lt;')}</li>`).join('');
   const html = `<div style="font-family:system-ui,sans-serif;max-width:640px"><h2>🛰️ Ozzie Watchlist Scan — ${date}</h2><ul style="line-height:1.6">${rows}</ul><hr/><small>Osiris · osiris.theastraway.com/ozzie</small></div>`;
   const text = results.map((x) => `${x.target}: ${x.summary}`).join('\n\n');
+  // Public Discord is grounding-gated (provenance-cite gatePublicPost): this model synthesis has no
+  // Tier-1/2 sources, so it is held there unless OZZIE_DISCORD_ALLOW_UNSOURCED=1 (to-do 07f6e32b).
   await broadcastDiscord('ozzie_intel', `# 🛰️ Ozzie Watchlist Scan — ${date} (${results.length} targets)\n\n${text}`);
   const emailed = await sendEmail(BRIEF_EMAIL, `🛰️ Ozzie Watchlist Scan — ${date} (${results.length} targets)`, html, text);
 

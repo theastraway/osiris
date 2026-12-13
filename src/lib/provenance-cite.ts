@@ -130,3 +130,75 @@ export function sourcesSection(sources: ProvSource[]): string {
   if (!sources.length) return '';
   return '\n\n## Sources\n' + sources.map((s) => `- ${s.publisher}: ${s.source_url}`).join('\n');
 }
+
+/* ----------------------------------------------------------------------------
+ *
+ * Grounding gate for every public Discord post Ozzie makes (MIND to-do 07f6e32b, Dec 13 2026).
+ *
+ * Until Dec 13, Sentinel alerts, the daily brief, the intel report, watchlist scans and monitor
+ * alerts went to the community Discord as raw model synthesis with no source behind them. On
+ * Dec 12 that put an unverified "critical security alert for Karman Holdings" story into
+ * #signals more than a hundred times. PR #8 gated the analyst; these writers were not gated.
+ *
+ * Rule: a public post needs at least one Tier-1/2 source (the same allowlist the @ozzie MIND
+ * provenance gate uses, see provenance-cite.ts). No source means the post is held: the private
+ * email and the on-box feed still get it, the public channel does not. Sources are appended to
+ * the post so a reader can check them. OZZIE_DISCORD_ALLOW_UNSOURCED=1 turns the gate off
+ * (emergency only).
+ *
+ * Lives in provenance-cite.ts so it stays pure and `node --test` can import it (no runtime cross-imports).
+ */
+
+export interface GateDecision { post: boolean; content: string; sources: ProvSource[]; reason: string }
+
+export function allowUnsourced(env: Record<string, string | undefined> = process.env): boolean {
+  return env.OZZIE_DISCORD_ALLOW_UNSOURCED === '1';
+}
+
+/** Only sources whose URL is on the Tier-1/2 allowlist count; deduped by URL. */
+export function citedOnly(sources: ProvSource[] | undefined): ProvSource[] {
+  const seen = new Set<string>(); const out: ProvSource[] = [];
+  for (const s of sources || []) {
+    const url = String(s?.source_url || '');
+    if (!url || seen.has(url) || !publisherFor(url)) continue;
+    seen.add(url); out.push(s);
+  }
+  return out;
+}
+
+/** Discord-friendly sources block. Links wrapped in <> so Discord does not unfurl them. */
+export function discordSources(sources: ProvSource[]): string {
+  if (!sources.length) return '';
+  return '\n**Sources:** ' + sources.map((s) => `${s.publisher} <${s.source_url}>`).join(' · ');
+}
+
+/** Decide whether `content` may go to a public channel, and with which sources appended. */
+export function gatePublicPost(content: string, sources?: ProvSource[], env: Record<string, string | undefined> = process.env): GateDecision {
+  const text = String(content || '');
+  if (!text.trim()) return { post: false, content: '', sources: [], reason: 'empty' };
+  const cited = citedOnly(sources);
+  if (cited.length) return { post: true, content: text + discordSources(cited), sources: cited, reason: 'cited' };
+  if (allowUnsourced(env)) return { post: true, content: text, sources: [], reason: 'unsourced-allowed' };
+  return { post: false, content: '', sources: [], reason: 'held: no Tier-1/2 source' };
+}
+
+/**
+ * Sources for one Sentinel fire, taken from the graph snapshot it was raised on. A source counts
+ * only when one of the fire's entities is named near it (FIRE_WINDOW chars) in the snapshot, and a CVE record only
+ * when the fire itself names that CVE (same rules as the analyst dossiers).
+ */
+export const FIRE_WINDOW = 300;
+export function fireSources(fire: { headline: string; pattern: string; entities: string[]; analysis?: { means?: string; matters?: string; watch?: string } }, snap: string, max = 4): ProvSource[] {
+  const said = [fire.headline, fire.pattern, fire.analysis?.means, fire.analysis?.matters, fire.analysis?.watch].filter(Boolean).join('\n');
+  const out: ProvSource[] = []; const seen = new Set<string>();
+  for (const e of fire.entities || []) {
+    if (!String(e || '').trim()) continue;
+    // The snapshot is a dense synthesized summary, so the dossier window (1200) would let a
+    // neighbouring item's source launder an unrelated fire. Fires use a sentence-sized window.
+    for (const s of citeSources(snap, e, max, 2, FIRE_WINDOW, said)) {
+      if (out.length >= max) return out;
+      if (!seen.has(s.source_url)) { seen.add(s.source_url); out.push(s); }
+    }
+  }
+  return out;
+}

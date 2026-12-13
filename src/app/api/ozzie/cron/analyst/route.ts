@@ -69,7 +69,7 @@ export async function POST(req: NextRequest) {
   const recent = await mindQuery('List the most significant organizations, products, people, vendors, or entities recently added to the intelligence graph (vulnerabilities, sanctions, filings, contracts, events). Return just a comma-separated list of the entity names, most important first.', { timeoutMs: 100000 });  // MIND's LLM answer takes 60-90s
   const names = [...new Set(recent.replace(/\n/g, ',').split(/,|;/).map((s) => s.replace(/^[\s\d.\-*•]+/, '').trim()).filter((s) => s.length > 2 && s.length < 80))].slice(0, CYCLE);
 
-  const signals: Array<{ entity: string; line: string }> = [];
+  const signals: Array<{ entity: string; line: string; sources: ReturnType<typeof citeSources> }> = [];
   let dossiers = 0, uncited = 0, thin = 0, held = 0;
   const writes: Array<Promise<{ ok: boolean; detail: string }>> = [];
   for (const entity of names) {
@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
     } else uncited++;
     if (/cross-source|multiple (domains|sources)|appears in both|linked to/i.test(known + dossier)) {
       const line = (dossier.match(/##\s*Risk Assessment\s*([\s\S]*?)(?:\n##|$)/i)?.[1] || dossier).trim().replace(/\s+/g, ' ').slice(0, 220);
-      signals.push({ entity, line });
+      signals.push({ entity, line, sources });
     }
   }
 
@@ -105,11 +105,13 @@ export async function POST(req: NextRequest) {
     emailed = await sendEmail(to, `🛰️ Ozzie Signal Digest — ${signals.length} cross-domain leads`, html, signals.map((s) => `${s.entity}: ${s.line}`).join('\n\n'));
   }
 
-  if (PUBLISH && signals.length) {
+  // Public #signals only carries leads that have their own Tier-1/2 sources (to-do 07f6e32b).
+  const cited = signals.filter((s) => s.sources.length);
+  if (PUBLISH && cited.length) {
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
-    const body = `# ⚡ Signal Digest — ${signals.length} cross-domain lead${signals.length > 1 ? 's' : ''} · ${stamp} UTC\n\n` +
-      signals.map((s) => `**${s.entity}**\n${s.line}`).join('\n\n');
-    after(async () => { await broadcastDiscord('signals', body); });
+    const body = `# ⚡ Signal Digest — ${cited.length} cross-domain lead${cited.length > 1 ? 's' : ''} · ${stamp} UTC\n\n` +
+      cited.map((s) => `**${s.entity}**\n${s.line}`).join('\n\n');
+    after(async () => { await broadcastDiscord('signals', body, { sources: cited.flatMap((s) => s.sources).slice(0, 8) }); });
   }
 
   const results = await Promise.all(writes);

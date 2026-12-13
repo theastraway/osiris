@@ -4,6 +4,9 @@
  * URL in env. No-ops if a webhook isn't configured, so it's safe to leave unset.
  *   ozzie_intel → #ozzie-intel  ·  signals → #signals  ·  daily_brief → #daily-brief
  */
+import type { ProvSource } from './ingest-core';
+import { gatePublicPost } from './provenance-cite';
+
 type Channel = 'ozzie_intel' | 'signals' | 'daily_brief';
 
 const HOOKS: Record<Channel, string | undefined> = {
@@ -25,11 +28,18 @@ function chunk(text: string, max = 1900): string[] {
   return out.slice(0, 5); // never flood a channel
 }
 
-export async function broadcastDiscord(channel: Channel, content: string): Promise<boolean> {
+/**
+ * Post to a public channel. Every caller goes through the grounding gate (provenance-cite.ts
+ * gatePublicPost): with no Tier-1/2 source the post is held and nothing reaches Discord.
+ * Callers keep their private email path, which is not gated.
+ */
+export async function broadcastDiscord(channel: Channel, content: string, opts: { sources?: ProvSource[] } = {}): Promise<boolean> {
   const url = HOOKS[channel];
   if (!url || !content.trim()) return false;
+  const gate = gatePublicPost(content, opts.sources);
+  if (!gate.post) { console.log(`[discord] ${channel} ${gate.reason} (${content.slice(0, 80).replace(/\s+/g, ' ')})`); return false; }
   try {
-    for (const part of chunk(content)) {
+    for (const part of chunk(gate.content)) {
       await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

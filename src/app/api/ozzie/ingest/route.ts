@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getState, setCursor, postDocResult } from '@/lib/ingest';
 import { sourceLines } from '@/lib/provenance-cite';
+import { recordSourceItems } from '@/lib/source-ledger';
 import { SOURCES, NO_TIER1_SOURCES } from '@/lib/ingest-sources';
 import { parseSeen, nextSeen, selectNew, classifyWrite } from '@/lib/ingest-core';
 import { sense } from '@/lib/preprocess';
@@ -39,6 +40,9 @@ export async function POST(req: NextRequest) {
   try {
     const prev = parseSeen((await getState())[source]);
     const items = await fetcher();
+    // Keep each item's own Tier-1/2 source on the box so the public Discord writers can cite it
+    // item by item (source-items.ts, to-do 045e3f51). Never fails the ingest.
+    await recordSourceItems(items);
     const fresh = selectNew(items, prev);
 
     // Only keys that were actually handled become "seen". Items past PRE_CAP, and items whose

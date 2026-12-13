@@ -8,6 +8,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWatchlist, sendEmail } from '@/lib/notify';
 import { broadcastDiscord } from '@/lib/discord-broadcast';
 import { logRun } from '@/lib/runlog';
+import { loadRefItems } from '@/lib/source-ledger';
+import { itemsNaming, primaryLink } from '@/lib/source-items';
+import type { ProvSource } from '@/lib/ingest-core';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -42,11 +45,20 @@ export async function POST(req: NextRequest) {
   const rows = results.map((x) => `<li><b>${x.target}</b>: ${x.summary.replace(/</g, '&lt;')}</li>`).join('');
   const html = `<div style="font-family:system-ui,sans-serif;max-width:640px"><h2>🛰️ Ozzie Watchlist Scan — ${date}</h2><ul style="line-height:1.6">${rows}</ul><hr/><small>Osiris · osiris.theastraway.com/ozzie</small></div>`;
   const text = results.map((x) => `${x.target}: ${x.summary}`).join('\n\n');
-  // Public Discord is grounding-gated (provenance-cite gatePublicPost): this model synthesis has no
-  // Tier-1/2 sources, so it is held there unless OZZIE_DISCORD_ALLOW_UNSOURCED=1 (to-do 07f6e32b).
-  await broadcastDiscord('ozzie_intel', `# 🛰️ Ozzie Watchlist Scan — ${date} (${results.length} targets)\n\n${text}`);
+  // Public Discord (to-do 045e3f51): the dossier summaries are model synthesis, so they stay in the
+  // owner's email. The public post lists, per target, only the primary records that name that target,
+  // each with its own link. Targets with no such record are held.
+  const items = await loadRefItems();
+  const pubLines: string[] = []; const pubSources: ProvSource[] = []; let heldTargets = 0;
+  for (const x of results) {
+    const named = itemsNaming(x.target, items);
+    if (!named.length) { heldTargets++; continue; }
+    pubLines.push(`**${x.target}**\n` + named.map((it) => { const s = primaryLink(it); return `• ${it.title} (${s.publisher} <${s.source_url}>)`; }).join('\n'));
+    for (const it of named) pubSources.push(...it.sources);
+  }
+  if (pubLines.length) await broadcastDiscord('ozzie_intel', `# 🛰️ Ozzie Watchlist — primary records — ${date}\n\n${pubLines.join('\n\n')}`, { sources: pubSources, inline: true });
   const emailed = await sendEmail(BRIEF_EMAIL, `🛰️ Ozzie Watchlist Scan — ${date} (${results.length} targets)`, html, text);
 
-  await logRun('watchlist', true, `scanned ${results.length} · emailed ${emailed}`);
+  await logRun('watchlist', true, `scanned ${results.length} · emailed ${emailed} · discord sourced ${pubLines.length} · held-unsourced ${heldTargets}`);
   return NextResponse.json({ ok: true, scanned: results.length, emailed, results: results.map((r) => ({ target: r.target, ok: r.ok })) });
 }

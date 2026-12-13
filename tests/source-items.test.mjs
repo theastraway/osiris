@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stripRefs, mergeLedger, refItems, itemBacks, fireItemSources, groundText, itemsNaming, itemsForDomain, anchorsOf, itemsBlock, refIds } from '../src/lib/source-items.ts';
+import { recordAlreadyPosted, sharedUrls, stripRefs, mergeLedger, refItems, itemBacks, fireItemSources, groundText, itemsNaming, itemsForDomain, anchorsOf, itemsBlock, refIds } from '../src/lib/source-items.ts';
 import { citedOnly, gatePublicPost } from '../src/lib/provenance-cite.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -156,7 +156,7 @@ test('writers are wired: every public writer cites per item; the escape hatch is
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
   assert.match(read('src/app/api/ozzie/ingest/route.ts'), /recordSourceItems\(items\)/);
   assert.match(read('src/lib/sentinel.ts'), /fireItemSources\(/);
-  assert.match(read('src/app/api/ozzie/cron/sentinel/route.ts'), /postFire\(f, snap, items\)/);
+  assert.match(read('src/app/api/ozzie/cron/sentinel/route.ts'), /postFire\(f, snap, items, history\)/);
   for (const w of ['daily-brief', 'intel-report']) assert.match(read(`src/app/api/ozzie/cron/${w}/route.ts`), /groundText\(raw, items\)[\s\S]*g\.public/, w);
   assert.match(read('src/app/api/ozzie/cron/watchlist-scan/route.ts'), /itemsNaming\(/);
   assert.match(read('src/app/api/ozzie/cron/monitor-scan/route.ts'), /sources: src/);
@@ -188,4 +188,18 @@ test('groundText: empty sections dropped, numbered lists renumbered', () => {
   assert.match(g.public, /^1\. Watch CVE-2026-50522/m);
   assert.match(g.public, /^2\. Aftershocks/m);
   assert.doesNotMatch(g.public, /Executive|Cross-Source|speculation|Unsourced/);
+});
+
+test('record dedup: the same primary record never posts twice in the window; catalogue pages do not count', () => {
+  const fda = { source_url: 'https://api.fda.gov/drug/enforcement.json?search=recall_number:%22D-0200-2027%22', title: 't', publisher: 'FDA' };
+  const kev = { source_url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog', title: 't', publisher: 'CISA' };
+  const hist = [{ at: 1000, discord: 'posted', sources: [fda] }, { at: 1000, discord: 'held', sources: [kev] }];
+  assert.equal(recordAlreadyPosted([fda], hist, 2000, 72 * 3600_000), true);
+  assert.equal(recordAlreadyPosted([fda], hist, 1000 + 73 * 3600_000, 72 * 3600_000), false);
+  assert.equal(recordAlreadyPosted([kev], hist, 2000, 72 * 3600_000), false);           // only held before
+  const twoKev = [...items, { ...items[0], key: 'CVE-2026-1', id: 'S99' }];
+  assert.ok(sharedUrls(twoKev).has(kev.source_url));
+  const postedKev = [{ at: 1000, discord: 'posted', sources: [kev] }];
+  assert.equal(recordAlreadyPosted([kev], postedKev, 2000, 72 * 3600_000, sharedUrls(twoKev)), false);
+  assert.equal(recordAlreadyPosted([], hist, 2000, 72 * 3600_000), false);
 });

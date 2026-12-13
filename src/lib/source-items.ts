@@ -260,6 +260,25 @@ export function groundText(text: string, items: RefItem[]): Grounded {
   return { full: full.join('\n'), public: pub.join('\n'), sources, kept, held };
 }
 
+/** Source URLs shared by more than one item (catalogue pages like the CISA KEV list or the SWPC
+ *  alerts page). They say nothing about WHICH record a fire is about, so record dedup ignores them. */
+export function sharedUrls(items: SourceItem[]): Set<string> {
+  const count = new Map<string, number>();
+  for (const it of items) for (const u of new Set(it.sources.map((s) => s.source_url))) count.set(u, (count.get(u) || 0) + 1);
+  return new Set([...count].filter(([, n]) => n > 1).map(([u]) => u));
+}
+
+/**
+ * True when a fire cites a primary record that an earlier fire already posted inside the window.
+ * Same record = same story, however the model words the headline or entities (seen Dec 13 2026:
+ * the Eugia vancomycin Class I recall posted to #recall-safety at 13:33 and #drug-shortage at 14:35).
+ */
+export function recordAlreadyPosted(sources: ProvSource[] | undefined, history: Array<{ at: number; discord?: string; sources?: ProvSource[] }>, now: number, windowMs: number, shared: Set<string> = new Set()): boolean {
+  const mine = new Set((sources || []).map((s) => s.source_url).filter((u) => u && !shared.has(u)));
+  if (!mine.size) return false;
+  return history.some((h) => h.discord === 'posted' && now - h.at <= windowMs && (h.sources || []).some((s) => mine.has(s.source_url)));
+}
+
 /** Items that name a watchlist target in their own title (each item lends only its own source). */
 export function itemsNaming(target: string, items: RefItem[], max = 3): RefItem[] {
   const t = String(target || '').trim();

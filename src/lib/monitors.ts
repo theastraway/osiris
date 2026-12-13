@@ -100,13 +100,20 @@ Pick the closest type, fill params, and write a short human label.
 Output: {"type":"...","params":{...},"label":"..."}
 User request: "${text}"`;
   try {
-    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
-      body: JSON.stringify({ model: process.env.OZZIE_MODEL || 'openrouter/free', messages: [{ role: 'user', content: prompt }], temperature: 0, max_tokens: 200 }),
-      signal: AbortSignal.timeout(30000),
-    });
-    let s = (await r.json()).choices?.[0]?.message?.content?.trim() || '';
+    const ask = async (model: string) => {
+      const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0, max_tokens: 200 }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!r.ok) throw new Error(String(r.status));
+      return ((await r.json()).choices?.[0]?.message?.content || '').trim();
+    };
+    // owl-alpha is a flaky stealth model — fall back so monitor parsing still works
+    let s = '';
+    try { s = await ask(process.env.OZZIE_MODEL || 'openrouter/owl-alpha'); } catch { /* fall back */ }
+    if (!s) { try { s = await ask(process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku'); } catch { s = ''; } }
     const f = s.match(/```(?:json)?\s*([\s\S]*?)```/); if (f) s = f[1];
     s = s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1);
     const o = JSON.parse(s);

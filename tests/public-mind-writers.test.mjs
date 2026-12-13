@@ -87,3 +87,16 @@ test('hasProvenance mirrors the MIND gate required fields', () => {
   assert.equal(hasProvenance([{ ...ok, source_url: 'nvd.nist.gov/x' }]), false);
   assert.equal(hasProvenance([ok, { ...ok, publisher: '' }]), false, 'one bad source rejects the set, as MIND does');
 });
+
+test('analyst publishes dossiers to @ozzie and Discord only when ANALYST_PUBLISH_DOSSIERS=1', () => {
+  // Dec 13 2026: published dossiers fed the next cycle's retrieval and re-asserted the same
+  // unsupported sanctions/West Bank join every 30 minutes. Publishing is opt-in.
+  const s = fs.readFileSync(path.join(SRC, 'app/api/ozzie/cron/analyst/route.ts'), 'utf8');
+  assert.match(s, /const PUBLISH = process\.env\.ANALYST_PUBLISH_DOSSIERS === '1';/);
+  const write = s.indexOf('writes.push(postDocResult(');
+  const gate = s.lastIndexOf('if (!PUBLISH) held++;', write);
+  assert.ok(write > 0 && gate > 0 && write - gate < 120, 'postDocResult must sit behind the PUBLISH gate');
+  const discord = s.indexOf('broadcastDiscord(');
+  const dGate = s.lastIndexOf('if (PUBLISH && signals.length)', discord);
+  assert.ok(discord > 0 && dGate > 0 && discord - dGate < 400, 'Discord broadcast must sit behind the PUBLISH gate');
+});

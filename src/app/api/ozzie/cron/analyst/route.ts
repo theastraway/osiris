@@ -3,9 +3,14 @@
  * Autonomous analyst cycle, MIND-native + owl-powered (owl free, MIND is the KG):
  *   1. ask MIND for the most significant recent entities worth a dossier
  *   2. for each, pull everything MIND knows (graph + semantic RAG)
- *   3. owl writes/refreshes a LIVING DOSSIER → back into the @ozzie graph
- *   4. cross-domain entities become verified SIGNALS → emailed
- * Self-improving: every cycle the graph gets richer and the dossiers sharper.
+ *   3. owl writes/refreshes a LIVING DOSSIER (published to @ozzie only when ANALYST_PUBLISH_DOSSIERS=1)
+ *   4. cross-domain entities become SIGNALS → emailed to the owner (Discord only when publishing)
+ *
+ * Dec 13 2026 (to-do a11fbeb7): publishing is OFF by default. Each dossier is LLM output that went
+ * back into the same public graph the next cycle reads, so one unsupported join ("Karman Holdings
+ * sanctioned by Australia over West Bank settler farms", "exploitation deliberately synchronized
+ * with Australia's sanctions") was re-asserted every 30 minutes, with real but unrelated Tier-1
+ * citations attached. Dossiers are not Tier-1 source records; they stay out of @ozzie and Discord.
  */
 import { NextRequest, NextResponse, after } from 'next/server';
 import { postDocResult } from '@/lib/ingest';
@@ -24,6 +29,8 @@ const MODEL = process.env.OZZIE_MODEL || 'openrouter/owl-alpha';
 const FALLBACK = process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku';
 const CYCLE = Number(process.env.ANALYST_CYCLE || 2);  // entities/cycle — keep run < maxDuration (MIND queries are slow)
 const MIN_CONFIDENCE = Number(process.env.ANALYST_MIN_CONFIDENCE || 0.3);  // thinner dossiers are not published
+// Opt-in only: dossiers written into the public @ozzie graph feed the next cycle's retrieval (see header).
+const PUBLISH = process.env.ANALYST_PUBLISH_DOSSIERS === '1';
 
 async function mindQuery(query: string, opts: { mode?: string; retrieveOnly?: boolean; timeoutMs?: number } = {}): Promise<string> {
   try {
@@ -63,7 +70,7 @@ export async function POST(req: NextRequest) {
   const names = [...new Set(recent.replace(/\n/g, ',').split(/,|;/).map((s) => s.replace(/^[\s\d.\-*•]+/, '').trim()).filter((s) => s.length > 2 && s.length < 80))].slice(0, CYCLE);
 
   const signals: Array<{ entity: string; line: string }> = [];
-  let dossiers = 0, uncited = 0, thin = 0;
+  let dossiers = 0, uncited = 0, thin = 0, held = 0;
   const writes: Array<Promise<{ ok: boolean; detail: string }>> = [];
   for (const entity of names) {
     // Raw retrieved context (graph + source chunks, no MIND LLM call): it carries the source URLs
@@ -79,7 +86,8 @@ export async function POST(req: NextRequest) {
     if (conf !== null && conf < MIN_CONFIDENCE) { thin++; continue; }
     // @ozzie is a public Featured MIND: a dossier only enters it with the Tier-1/2 sources it rests on.
     const sources = citeSources(known, entity, 8, 3, undefined, dossier);
-    if (sources.length) {
+    if (!PUBLISH) held++;
+    else if (sources.length) {
       writes.push(postDocResult(`Dossier: ${entity}`, dossier + sourcesSection(sources), ['ozzie', 'dossier', 'entity'], sources));
     } else uncited++;
     if (/cross-source|multiple (domains|sources)|appears in both|linked to/i.test(known + dossier)) {
@@ -97,7 +105,7 @@ export async function POST(req: NextRequest) {
     emailed = await sendEmail(to, `🛰️ Ozzie Signal Digest — ${signals.length} cross-domain leads`, html, signals.map((s) => `${s.entity}: ${s.line}`).join('\n\n'));
   }
 
-  if (signals.length) {
+  if (PUBLISH && signals.length) {
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const body = `# ⚡ Signal Digest — ${signals.length} cross-domain lead${signals.length > 1 ? 's' : ''} · ${stamp} UTC\n\n` +
       signals.map((s) => `**${s.entity}**\n${s.line}`).join('\n\n');
@@ -107,6 +115,6 @@ export async function POST(req: NextRequest) {
   const results = await Promise.all(writes);
   const written = results.filter((w) => w.ok).length;
   const refused = results.find((w) => !w.ok)?.detail || '';
-  await logRun('analyst', !refused, `dossiers ${dossiers} · written ${written}${thin ? ` · too thin ${thin}` : ''}${uncited ? ` · no Tier-1 citation ${uncited}` : ''}${refused ? ` · MIND: ${refused}` : ''} · signals ${signals.length}${signals.length ? ' (' + signals.map((s) => s.entity).join(', ') + ')' : ''}`);
-  return NextResponse.json({ ok: !refused, evaluated: names.length, dossiers, written, thin, uncited, last_error: refused || undefined, signals: signals.length, emailed });
+  await logRun('analyst', !refused, `dossiers ${dossiers} · written ${written}${held ? ` · held (not published) ${held}` : ''}${thin ? ` · too thin ${thin}` : ''}${uncited ? ` · no Tier-1 citation ${uncited}` : ''}${refused ? ` · MIND: ${refused}` : ''} · signals ${signals.length}${signals.length ? ' (' + signals.map((s) => s.entity).join(', ') + ')' : ''}`);
+  return NextResponse.json({ ok: !refused, evaluated: names.length, dossiers, written, held, thin, uncited, last_error: refused || undefined, signals: signals.length, emailed });
 }

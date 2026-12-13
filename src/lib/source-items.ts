@@ -191,24 +191,59 @@ export function fireItemSources(fire: { channel: string; headline: string; patte
 
 export interface Grounded { full: string; public: string; sources: ProvSource[]; kept: number; held: number }
 
+const REF_GROUP = String.raw`(?:\[\s*S\d{1,3}(?:\s*[,;]\s*S\d{1,3})*\s*\]|\(\s*S\d{1,3}(?:\s*[,;]\s*S\d{1,3})*\s*\))`;
+const REFS_RUN = new RegExp(String.raw`(?:\s*,?\s*${REF_GROUP})+`, 'g');
+
+/**
+ * Remove [S#] / (S#) references from a line and tidy what is left, so a public post never reads
+ * "in is" or ".,,". A reference used as a noun mid-sentence ("absent in [S5] so far") becomes
+ * "the cited record"; trailing references are dropped.
+ */
+export function stripRefs(line: string): string {
+  let out = String(line || '').replace(REFS_RUN, (m, offset: number, whole: string) => {
+    const after = whole.slice(offset + m.length);
+    if (/^[\s.,;:!?)]*$/.test(after)) return '';                     // trailing: drop
+    const before = whole.slice(0, offset);
+    if (/\b(in|of|from|by|per|see|under|on|to|with)\s*$/i.test(before)) return ' the cited record';
+    return '';
+  });
+  out = out.replace(/\(\s*[,;]?\s*\)/g, '')                          // emptied parentheses
+    .replace(/\s+([,.;:!?])/g, '$1')                                    // space before punctuation
+    .replace(/([,;])(?:\s*[,;])+/g, '$1')                               // ",," -> ","
+    .replace(/[,;]+(?=[.!?]|\s*$)/g, '')                                // ".," / trailing ","
+    .replace(/\.{2,}$/, '.')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+$/, '');
+  return out;
+}
+
 /**
  * Ground a multi-line synthesis (daily brief, intel report) line by line. A line that cites [S#]
  * references keeps only the references whose item backs that line, and each kept reference is
- * replaced by that item's own link. `public` has only the headings and the lines with at least one
- * backed reference; every other line is held. `full` (for the owner's email) keeps every line, with
- * the backed links in place and the unbacked references removed.
+ * replaced by that item's own link. `public` has only the lines with at least one backed
+ * reference, under the headings that lead to them (empty sections are dropped, numbered lists are
+ * renumbered); every other line is held. `full` (for the owner's email) keeps every line, with the
+ * backed links in place and the references removed.
  */
 export function groundText(text: string, items: RefItem[]): Grounded {
   const byId = new Map(items.map((it) => [it.id, it]));
   const full: string[] = []; const pub: string[] = [];
   const sources: ProvSource[] = []; const seen = new Set<string>();
-  let kept = 0, held = 0; let pendingHeads: string[] = [];
+  let kept = 0, held = 0;
+  let heads: Array<{ level: number; text: string; shown: boolean }> = [];
+  let num = 0;
   for (const raw of String(text || '').split('\n')) {
     const ids = refIds(raw);
-    const bare = raw.replace(/\s*\[(?:S\d{1,3}(?:\s*,\s*)?)+\]/g, '').replace(/\s+$/, '');
-    const backed = ids.map((id) => byId.get(id)).filter((it): it is RefItem => !!it && itemBacks(it, bare));
-    if (/^\s*#/.test(raw)) { full.push(bare); pendingHeads.push(bare); continue; }
+    const bare = stripRefs(raw);
+    const h = bare.match(/^\s*(#{1,6})\s/);
+    if (h) {
+      const level = h[1].length;
+      heads = heads.filter((x) => x.level < level);
+      heads.push({ level, text: bare, shown: false });
+      num = 0; full.push(bare); continue;
+    }
     if (!bare.trim()) { full.push(bare); continue; }
+    const backed = ids.map((id) => byId.get(id)).filter((it): it is RefItem => !!it && itemBacks(it, bare));
     if (!backed.length) { full.push(bare); held++; continue; }
     const links: string[] = [];
     for (const it of backed) {
@@ -217,7 +252,9 @@ export function groundText(text: string, items: RefItem[]): Grounded {
       for (const x of it.sources) if (!seen.has(x.source_url)) { seen.add(x.source_url); sources.push(x); }
     }
     const line = `${bare} (${links.join(' · ')})`;
-    full.push(line); pub.push(...pendingHeads, line); pendingHeads = [];
+    full.push(line);
+    for (const x of heads) if (!x.shown) { pub.push(x.text); x.shown = true; }
+    pub.push(line.replace(/^(\s*)\d+\.(\s)/, (_m, a: string, b: string) => `${a}${++num}.${b}`));
     kept++;
   }
   return { full: full.join('\n'), public: pub.join('\n'), sources, kept, held };

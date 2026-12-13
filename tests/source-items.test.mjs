@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mergeLedger, refItems, itemBacks, fireItemSources, groundText, itemsNaming, itemsForDomain, anchorsOf, itemsBlock, refIds } from '../src/lib/source-items.ts';
+import { stripRefs, mergeLedger, refItems, itemBacks, fireItemSources, groundText, itemsNaming, itemsForDomain, anchorsOf, itemsBlock, refIds } from '../src/lib/source-items.ts';
 import { citedOnly, gatePublicPost } from '../src/lib/provenance-cite.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -162,4 +162,30 @@ test('writers are wired: every public writer cites per item; the escape hatch is
   assert.match(read('src/app/api/ozzie/cron/monitor-scan/route.ts'), /sources: src/);
   assert.match(read('src/lib/monitors.ts'), /quakeSources\(fresh\)/);
   for (const f of ['docker-compose.yml', 'src/lib/discord-broadcast.ts', 'src/lib/sentinel.ts']) assert.doesNotMatch(read(f), /OZZIE_DISCORD_ALLOW_UNSOURCED\s*[:=]\s*['"]?1/, f);
+});
+
+// Seen live in the first public intel report after deploy (Dec 13 2026 14:02Z): references stripped
+// mid-sentence left "in is" and ".,,", a held line left numbering at 1,2,3,5, and empty sections stayed.
+test('stripRefs: no "in is", no ".,,", no empty parentheses', () => {
+  assert.equal(stripRefs('- The absence of Kenya/Nigeria in [S5] is a critical gap.'), '- The absence of Kenya/Nigeria in the cited record is a critical gap.');
+  assert.equal(stripRefs('- affecting these entities. [S1], [S2], [S3]'), '- affecting these entities.');
+  assert.equal(stripRefs('- affecting these entities.[S1],[S2],'), '- affecting these entities.');
+  assert.equal(stripRefs('- Spread confirmed (S3, S4) by November [S3]'), '- Spread confirmed by November');
+  assert.equal(stripRefs('- G1 storm, S1 radiation storm [S2]'), '- G1 storm, S1 radiation storm');
+  assert.equal(stripRefs('## Heading'), '## Heading');
+});
+
+test('groundText: empty sections dropped, numbered lists renumbered', () => {
+  const sp = byKey('CVE-2026-50522').id, q = byKey('us7000abcd').id;
+  const g = groundText([
+    '# Report', '## Executive Summary', 'Nothing sourced here.', '## Top Developments',
+    `- CVE-2026-50522 in Microsoft SharePoint is on CISA KEV [${sp}]`,
+    '## Cross-Source Connections', '- speculation', '## Recommended Watch Items',
+    `1. Watch CVE-2026-50522 patching [${sp}]`, '2. Unsourced thing', `3. Aftershocks of the M6.4 earthquake near Ica, Peru [${q}]`,
+  ].join('\n'), items);
+  const lines = g.public.split('\n');
+  assert.deepEqual(lines.filter((l) => l.startsWith('#')), ['# Report', '## Top Developments', '## Recommended Watch Items']);
+  assert.match(g.public, /^1\. Watch CVE-2026-50522/m);
+  assert.match(g.public, /^2\. Aftershocks/m);
+  assert.doesNotMatch(g.public, /Executive|Cross-Source|speculation|Unsourced/);
 });

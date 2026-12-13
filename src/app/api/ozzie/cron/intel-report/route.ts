@@ -5,9 +5,10 @@
  * intelligence report, saves it to the graph (tag ozzie/report), and emails it.
  * This is what turns the raw 24/7 ingestion into a sellable intelligence product.
  */
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { sendEmail, alertDestination } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
+import { broadcastDiscord } from '@/lib/discord-broadcast';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 240;
@@ -15,7 +16,8 @@ export const maxDuration = 240;
 const MIND_BASE = process.env.OSIRIS_MIND_BASE_URL || 'https://mindapp.onrender.com';
 const MIND_KEY = process.env.OSIRIS_MIND_API_KEY || '';
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
-const MODEL = process.env.OZZIE_MODEL || 'openrouter/free';
+const MODEL = process.env.OZZIE_MODEL || 'openrouter/owl-alpha';
+const FALLBACK = process.env.OZZIE_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku';
 
 async function mindQuery(query: string): Promise<string> {
   try {
@@ -27,12 +29,17 @@ async function mindQuery(query: string): Promise<string> {
   } catch { return ''; }
 }
 async function owl(prompt: string, maxTokens = 1500): Promise<string> {
-  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
-    body: JSON.stringify({ model: MODEL, messages: [{ role: 'user', content: prompt }], temperature: 0.3, max_tokens: maxTokens }),
-    signal: AbortSignal.timeout(60000),
-  });
-  return (await r.json()).choices?.[0]?.message?.content?.trim() || '';
+  const call = async (model: string) => {
+    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', headers: { 'Authorization': `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://osiris.theastraway.com', 'X-Title': 'Osiris Ozzie' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.3, max_tokens: maxTokens }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    return ((await r.json()).choices?.[0]?.message?.content || '').trim();
+  };
+  try { const t = await call(MODEL); if (t) return t; } catch { /* owl flaked */ }
+  try { return await call(FALLBACK); } catch { return ''; }
 }
 
 // The analytical lenses run against the accumulated graph.
@@ -43,7 +50,9 @@ const LENSES: Array<{ key: string; q: string }> = [
 ];
 
 export async function POST(req: NextRequest) {
-  if (!process.env.CRON_SECRET || req.headers.get('x-cron-secret') !== process.env.CRON_SECRET) {
+  const _cronOk = !!process.env.CRON_SECRET && req.headers.get('x-cron-secret') === process.env.CRON_SECRET;
+  const _n8nOk = !!process.env.OZZIE_N8N_TOKEN && req.headers.get('x-ozzie-service') === process.env.OZZIE_N8N_TOKEN;
+  if (!_cronOk && !_n8nOk) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
   if (!MIND_KEY || !OPENROUTER_KEY) return NextResponse.json({ error: 'not configured' }, { status: 503 });
@@ -58,9 +67,13 @@ export async function POST(req: NextRequest) {
     `You are Ozzie, a senior OSINT analyst. Write a concise, analyst-grade INTELLIGENCE REPORT (markdown) for ${date} from the graph findings below. Sections:\n## Executive Summary\n## Top Developments\n## Cross-Source Connections (the highest-value leads — be specific about which entities link which domains)\n## Emerging Risks\n## Recommended Watch Items\nBase everything strictly on the findings; if a lens is thin, say so briefly. No preamble.\n\n[DEVELOPMENTS]\n${findings.developments || '(none)'}\n\n[CROSS-SOURCE CONNECTIONS]\n${findings.connections || '(none)'}\n\n[EMERGING RISKS]\n${findings.risks || '(none)'}`,
   );
 
-  // 3. Email the report. It is not written back to the public @ozzie MIND: a report is
-  // model synthesis with no cited sources, so the provenance gate rejects it (to-do a11fbeb7).
+  // 3. Post the report to Discord + email it.
   const title = `Ozzie Intelligence Report — ${date}`;
+  // Not written back to the public @ozzie MIND: a report is model synthesis with no
+  // cited sources, so the provenance gate rejects it (to-do a11fbeb7).
+  // Public Discord is grounding-gated (provenance-cite gatePublicPost): this model synthesis has no
+  // Tier-1/2 sources, so it is held there unless OZZIE_DISCORD_ALLOW_UNSOURCED=1 (to-do 07f6e32b).
+  after(() => broadcastDiscord('ozzie_intel', `# 🛰️ ${title}\n\n${report}`));
 
   const to = await alertDestination();
   let emailed = false;

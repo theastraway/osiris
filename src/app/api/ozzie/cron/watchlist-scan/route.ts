@@ -6,6 +6,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getWatchlist, sendEmail } from '@/lib/notify';
+import { broadcastDiscord } from '@/lib/discord-broadcast';
 import { logRun } from '@/lib/runlog';
 
 export const dynamic = 'force-dynamic';
@@ -41,6 +42,7 @@ export async function POST(req: NextRequest) {
   const rows = results.map((x) => `<li><b>${x.target}</b>: ${x.summary.replace(/</g, '&lt;')}</li>`).join('');
   const html = `<div style="font-family:system-ui,sans-serif;max-width:640px"><h2>🛰️ Ozzie Watchlist Scan — ${date}</h2><ul style="line-height:1.6">${rows}</ul><hr/><small>Osiris · osiris.theastraway.com/ozzie</small></div>`;
   const text = results.map((x) => `${x.target}: ${x.summary}`).join('\n\n');
+  await broadcastDiscord('ozzie_intel', `# 🛰️ Ozzie Watchlist Scan — ${date} (${results.length} targets)\n\n${text}`);
   const emailed = await sendEmail(BRIEF_EMAIL, `🛰️ Ozzie Watchlist Scan — ${date} (${results.length} targets)`, html, text);
 
   await logRun('watchlist', true, `scanned ${results.length} · emailed ${emailed}`);

@@ -11,7 +11,7 @@ import fs from 'fs/promises';
 import { orFetch, errText } from './openrouter';
 import { fireSources, gatePublicPost } from './provenance-cite';
 import type { ProvSource } from './ingest-core';
-import { fireItemSources, itemsBlock, itemsForDomain, refIds, type RefItem } from './source-items';
+import { fireItemSources, itemsBlock, itemsForDomain, refIds, recordAlreadyPosted, sharedUrls, type RefItem } from './source-items';
 import { lowSignalReason, selectFires, LOW_SEV_MARGIN, DEFAULT_SELECT, type SelectConfig } from './sentinel-quality';
 
 const DIR = process.env.OSIRIS_DATA_DIR || '/data';
@@ -128,7 +128,7 @@ export const FUSION_CHANNEL = 'black-swan';
 export const DIGEST_CHANNEL = 'daily-intel-digest';
 
 export interface Analysis { means: string; matters: string; watch: string; }
-export interface Fire { channel: string; severity: Sev; headline: string; pattern: string; entities: string[]; confidence: number; analysis?: Analysis; items?: string[]; sources?: ProvSource[]; discord?: 'posted' | 'held' | 'failed' | 'no-hook'; }
+export interface Fire { channel: string; severity: Sev; headline: string; pattern: string; entities: string[]; confidence: number; analysis?: Analysis; items?: string[]; sources?: ProvSource[]; discord?: 'posted' | 'held' | 'duplicate' | 'failed' | 'no-hook'; }
 
 /** Sentinel category key for a channel; null for the cross-domain fusion channel. */
 export function categoryOf(channel: string): string | null {
@@ -417,12 +417,13 @@ export function sourcesForFire(f: Fire, snap: string, items: RefItem[] = []): Pr
   for (const s of [...own, ...fromSnap]) if (out.length < 4 && !seen.has(s.source_url)) { seen.add(s.source_url); out.push(s); }
   return out;
 }
-export async function postFire(f: Fire, snap = '', items: RefItem[] = []): Promise<boolean> {
+export async function postFire(f: Fire, snap = '', items: RefItem[] = [], history: Array<Fire & { at: number }> = []): Promise<boolean> {
   const url = hooks()[f.channel];
   f.sources = sourcesForFire(f, snap, items);
   if (!url) { f.discord = 'no-hook'; return false; }
   const gate = gatePublicPost(format(f), f.sources);
   if (!gate.post) { f.discord = 'held'; return false; }
+  if (recordAlreadyPosted(f.sources, history, Date.now(), SELECT.dedupWindowMs, sharedUrls(items))) { f.discord = 'duplicate'; return false; }
   try {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: gate.content.slice(0, 1990), allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15000) });
     f.discord = r.ok ? 'posted' : 'failed';

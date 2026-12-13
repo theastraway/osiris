@@ -173,11 +173,11 @@ export function discordSources(sources: ProvSource[]): string {
 }
 
 /** Decide whether `content` may go to a public channel, and with which sources appended. */
-export function gatePublicPost(content: string, sources?: ProvSource[], env: Record<string, string | undefined> = process.env): GateDecision {
+export function gatePublicPost(content: string, sources?: ProvSource[], env: Record<string, string | undefined> = process.env, appendSources = true): GateDecision {
   const text = String(content || '');
   if (!text.trim()) return { post: false, content: '', sources: [], reason: 'empty' };
   const cited = citedOnly(sources);
-  if (cited.length) return { post: true, content: text + discordSources(cited), sources: cited, reason: 'cited' };
+  if (cited.length) return { post: true, content: appendSources ? text + discordSources(cited) : text, sources: cited, reason: 'cited' };
   if (allowUnsourced(env)) return { post: true, content: text, sources: [], reason: 'unsourced-allowed' };
   return { post: false, content: '', sources: [], reason: 'held: no Tier-1/2 source' };
 }

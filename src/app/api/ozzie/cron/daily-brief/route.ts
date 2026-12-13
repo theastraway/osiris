@@ -7,6 +7,8 @@ import { NextRequest, NextResponse, after } from 'next/server';
 import { sendEmail } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
 import { broadcastDiscord } from '@/lib/discord-broadcast';
+import { loadRefItems } from '@/lib/source-ledger';
+import { itemsBlock, groundText } from '@/lib/source-items';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -49,7 +51,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
   const recent = await mindQuery('Summarize the most recent Ozzie OSINT investigations, dossiers, and intelligence findings. List targets and key facts.');
-  const brief = await owl(`You are Ozzie, an OSINT analyst. Write a concise morning intelligence brief (markdown) from the recent activity below. Sections: ## Overnight Summary, ## Key Findings, ## Recommended Follow-ups. If there is little activity, say so briefly.\n\nRECENT ACTIVITY:\n${recent || '(no recent activity recorded)'}`);
+  // Primary-source records with their own links (to-do 045e3f51). Each finding that rests on one
+  // cites it as [S#]; only findings whose record backs them reach public Discord.
+  const items = (await loadRefItems()).slice(0, 60);
+  const records = itemsBlock(items);
+  const raw = await owl(`You are Ozzie, an OSINT analyst. Write a concise morning intelligence brief (markdown) from the recent activity below. Sections: ## Overnight Summary, ## Key Findings, ## Recommended Follow-ups. If there is little activity, say so briefly.${records ? '\nWrite Key Findings as one bullet per fact. End a bullet with the id of the PRIMARY SOURCE RECORD that states that exact fact, e.g. [S4]. Only cite a record that names the same entity and the same event; never cite one for a fact it does not state. Facts with no record get no id.' : ''}\n\nRECENT ACTIVITY:\n${recent || '(no recent activity recorded)'}${records ? `\n\nPRIMARY SOURCE RECORDS:\n${records}` : ''}`);
+  const g = groundText(raw, items);
+  const brief = g.full;
 
   const date = new Date().toISOString().slice(0, 10);
   const html = `<div style="font-family:system-ui,sans-serif;max-width:640px"><h2>🛰️ Ozzie Daily Intelligence Brief — ${date}</h2><pre style="white-space:pre-wrap;font-family:inherit;line-height:1.6">${brief.replace(/</g, '&lt;')}</pre><hr/><small>Osiris · osiris.theastraway.com</small></div>`;
@@ -59,8 +67,9 @@ export async function POST(req: NextRequest) {
   // cited sources, so the provenance gate rejects it (to-do a11fbeb7).
   // Public Discord is grounding-gated (provenance-cite gatePublicPost): this model synthesis has no
   // Tier-1/2 sources, so it is held there unless OZZIE_DISCORD_ALLOW_UNSOURCED=1 (to-do 07f6e32b).
-  after(() => broadcastDiscord('daily_brief', `# 🛰️ Ozzie Daily Brief — ${date}\n\n${brief}`));
+  // Only the findings backed by their own primary-source record go public, each with its link (to-do 045e3f51).
+  if (g.kept) after(() => broadcastDiscord('daily_brief', `# 🛰️ Ozzie Daily Brief — ${date}\n\n${g.public}`, { sources: g.sources, inline: true }));
 
-  await logRun('daily-brief', true, `brief ${brief.length} chars · emailed ${sent}`);
+  await logRun('daily-brief', true, `brief ${brief.length} chars · emailed ${sent} · discord sourced ${g.kept} · held-unsourced ${g.held}`);
   return NextResponse.json({ ok: true, emailed: sent, date, brief_chars: brief.length });
 }

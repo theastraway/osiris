@@ -5,6 +5,7 @@
  * via per-monitor state so you aren't spammed.
  */
 import fs from 'fs/promises';
+import type { ProvSource } from './ingest-core';
 
 const SELF = process.env.OSIRIS_SELF_BASE || 'http://localhost:3000';
 const DIR = process.env.OSIRIS_DATA_DIR || '/data';
@@ -46,7 +47,16 @@ async function feed(path: string): Promise<Record<string, unknown>> {
   return r.json();
 }
 
-export interface EvalResult { triggered: boolean; message?: string; state: Record<string, unknown>; }
+/** sources: the primary records the alert states, each its own link (to-do 045e3f51). */
+export interface EvalResult { triggered: boolean; message?: string; state: Record<string, unknown>; sources?: ProvSource[] }
+
+/** The NASA FIRMS 24h VIIRS dataset /api/fires reads (app/api/fires/route.ts). */
+export const FIRMS_VIIRS_URL = 'https://firms.modaps.eosdis.nasa.gov/data/active_fire/suomi-npp-viirs-c2/csv/SUOMI_VIIRS_C2_Global_24h.csv';
+/** One USGS event page per quake; only https USGS links count. */
+export function quakeSources(qs: Array<{ magnitude: number; place: string; url: string }>): ProvSource[] {
+  return qs.filter((q) => /^https:\/\/earthquake\.usgs\.gov\//.test(String(q.url || '')))
+    .slice(0, 5).map((q) => ({ source_url: q.url, title: `M${q.magnitude} - ${q.place}`.slice(0, 300), publisher: 'U.S. Geological Survey' }));
+}
 
 /** Evaluate one monitor against live data. Pure-ish: returns next state + optional alert. */
 export async function evaluate(m: Monitor): Promise<EvalResult> {
@@ -64,7 +74,8 @@ export async function evaluate(m: Monitor): Promise<EvalResult> {
       const top = [...large].sort((a, b) => b.frp - a.frp).slice(0, 5)
         .map((f) => `• ${f.lat.toFixed(2)}, ${f.lng.toFixed(2)} — FRP ${f.frp.toFixed(0)} (${f.confidence})`).join('\n');
       return { triggered: true, state: nextState,
-        message: `🔥 ${large.length} large active fires detected in ${region.toUpperCase()} (was ${prev}; ${fires.length} total). Strongest:\n${top}` };
+        message: `🔥 ${large.length} large active fires detected in ${region.toUpperCase()} (was ${prev}; ${fires.length} total). Strongest:\n${top}`,
+        sources: [{ source_url: FIRMS_VIIRS_URL, title: 'NASA FIRMS VIIRS active fires, last 24h', publisher: 'NASA FIRMS' }] };
     }
     return { triggered: false, state: nextState };
   }
@@ -80,7 +91,7 @@ export async function evaluate(m: Monitor): Promise<EvalResult> {
     const nextState = { seenIds: [...seen, ...fresh.map((q) => q.id)].slice(-500) };
     if (fresh.length) {
       const lines = fresh.map((q) => `• M${q.magnitude} — ${q.place} (${q.url})`).join('\n');
-      return { triggered: true, state: nextState, message: `🌎 ${fresh.length} new M≥${minMag} earthquake(s) in ${region.toUpperCase()}:\n${lines}` };
+      return { triggered: true, state: nextState, message: `🌎 ${fresh.length} new M≥${minMag} earthquake(s) in ${region.toUpperCase()}:\n${lines}`, sources: quakeSources(fresh) };
     }
     return { triggered: false, state: nextState };
   }

@@ -33,11 +33,13 @@ function chunk(text: string, max = 1900): string[] {
  * gatePublicPost): with no Tier-1/2 source the post is held and nothing reaches Discord.
  * Callers keep their private email path, which is not gated.
  */
-export async function broadcastDiscord(channel: Channel, content: string, opts: { sources?: ProvSource[] } = {}): Promise<boolean> {
+export async function broadcastDiscord(channel: Channel, content: string, opts: { sources?: ProvSource[]; inline?: boolean } = {}): Promise<boolean> {
   const url = HOOKS[channel];
   if (!url || !content.trim()) return false;
-  const gate = gatePublicPost(content, opts.sources);
+  // inline: each line already carries its own item's link (source-items.ts groundText), so no extra block.
+  const gate = gatePublicPost(content, opts.sources, process.env, !opts.inline);
   if (!gate.post) { console.log(`[discord] ${channel} ${gate.reason} (${content.slice(0, 80).replace(/\s+/g, ' ')})`); return false; }
+  console.log(`[discord] ${channel} posted with ${gate.sources.length} source(s)`);
   try {
     for (const part of chunk(gate.content)) {
       await fetch(url, {

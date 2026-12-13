@@ -11,6 +11,7 @@ import fs from 'fs/promises';
 import { orFetch, errText } from './openrouter';
 import { fireSources, gatePublicPost } from './provenance-cite';
 import type { ProvSource } from './ingest-core';
+import { fireItemSources, itemsBlock, itemsForDomain, refIds, type RefItem } from './source-items';
 import { lowSignalReason, selectFires, LOW_SEV_MARGIN, DEFAULT_SELECT, type SelectConfig } from './sentinel-quality';
 
 const DIR = process.env.OSIRIS_DATA_DIR || '/data';
@@ -127,7 +128,23 @@ export const FUSION_CHANNEL = 'black-swan';
 export const DIGEST_CHANNEL = 'daily-intel-digest';
 
 export interface Analysis { means: string; matters: string; watch: string; }
-export interface Fire { channel: string; severity: Sev; headline: string; pattern: string; entities: string[]; confidence: number; analysis?: Analysis; sources?: ProvSource[]; discord?: 'posted' | 'held' | 'failed' | 'no-hook'; }
+export interface Fire { channel: string; severity: Sev; headline: string; pattern: string; entities: string[]; confidence: number; analysis?: Analysis; items?: string[]; sources?: ProvSource[]; discord?: 'posted' | 'held' | 'failed' | 'no-hook'; }
+
+/** Sentinel category key for a channel; null for the cross-domain fusion channel. */
+export function categoryOf(channel: string): string | null {
+  if (channel === FUSION_CHANNEL) return null;
+  return CATEGORIES.find((c) => c.channels.some((ch) => ch.id === channel))?.key || null;
+}
+
+/* Primary-source records shown to the model beside the snapshot (to-do 045e3f51). The snapshot is
+   MIND's synthesis and carries no URLs; these items carry their own, and a fire may cite an item
+   only when that item backs it (source-items.ts fireItemSources). */
+function recordsSection(items: RefItem[]): string {
+  const block = itemsBlock(items);
+  return block ? `\n\nPRIMARY SOURCE RECORDS (each has its own official source link; cite by id):\n${block}` : '';
+}
+const ITEM_RULE = '\n- "items": the ids (e.g. "S3") of the PRIMARY SOURCE RECORDS that directly state THIS fact. Only list a record that names the same entity and the same event. If none does, use []. Never list a record just because it is nearby.';
+const parseItems = (v: unknown): string[] => (Array.isArray(v) ? refIds(v.map(String).join(' ')).slice(0, 6) : []);
 
 /* ── helpers ── */
 const SNAPSHOT_QUERY = 'Summarize the most significant intelligence in the graph from the most recent ingestion: actively-exploited vulnerabilities, notable companies/organizations/people, geopolitical and disaster events, and — most importantly — any CROSS-SOURCE connections where one entity or event links to others across different domains. Be specific with names, counts, and the connections.';
@@ -250,7 +267,7 @@ function parseJson<T>(s: string): T | null {
 const validSev = (s: string): Sev => (['low', 'medium', 'high', 'critical'].includes(s) ? s : 'medium') as Sev;
 
 /** Ask owl which channels in a category have a fire-worthy, graph-grounded pattern. */
-export async function evaluateCategory(label: string, channels: { id: string; watch: string }[], snap: string): Promise<Fire[]> {
+export async function evaluateCategory(label: string, channels: { id: string; watch: string }[], snap: string, items: RefItem[] = []): Promise<Fire[]> {
   if (!snap.trim()) return [];
   const list = channels.map((c) => `- ${c.id}: ${c.watch}`).join('\n');
   const prompt = `You are Ozzie, an OSINT analyst monitoring the "${label}" domain. Below is the latest intelligence from your knowledge graph.
@@ -258,22 +275,22 @@ export async function evaluateCategory(label: string, channels: { id: string; wa
 For EACH channel, decide if there is a REAL, currently-significant development WITHIN this domain that warrants an alert. Rules:
 - Each alert is about ONE concrete fact/event in THIS domain (a vulnerability, a filing, a quake, a sanction). Report that fact.
 - Do NOT connect it to unrelated events in OTHER domains just because they appear in the same snapshot. Cross-domain links are a different lens's job — not yours. Two things happening at the same time is a COINCIDENCE, not a connection. Never write "timed with", "amid", "coordinated with", or "linked to" another domain's event.
-- Only fire when the graph actually supports it with named specifics. Do NOT invent. If a channel has nothing, omit it. Most channels will usually have nothing.
+- Only fire when the graph actually supports it with named specifics. Do NOT invent. If a channel has nothing, omit it. Most channels will usually have nothing.${items.length ? ITEM_RULE : ''}
 
 CHANNELS:
 ${list}
 
 INTELLIGENCE SNAPSHOT:
-${snap.slice(0, 6000)}
+${snap.slice(0, 6000)}${recordsSection(items)}
 
 Return ONLY a JSON array (possibly empty) of fires:
-[{"channel":"<id>","severity":"low|medium|high|critical","headline":"<=90 chars, specific","pattern":"the concrete evidence in the graph for THIS one event/development — named entities and what makes it significant","entities":["..."],"confidence":0.0-1.0}]`;
+[{"channel":"<id>","severity":"low|medium|high|critical","headline":"<=90 chars, specific","pattern":"the concrete evidence in the graph for THIS one event/development — named entities and what makes it significant","entities":["..."],"confidence":0.0-1.0${items.length ? ',"items":["S#"]' : ''}}]`;
   const out = await owl(prompt, 1100);
   const arr = parseJson<Array<Record<string, unknown>>>(out) || [];
   const ids = new Set(channels.map((c) => c.id));
   const tuning = await readTuning();
   const valid = arr.filter((x) => x && ids.has(String(x.channel)) && x.headline)
-    .map((x) => ({ channel: String(x.channel), severity: validSev(String(x.severity)), headline: String(x.headline).slice(0, 140), pattern: String(x.pattern || '').slice(0, 400), entities: Array.isArray(x.entities) ? x.entities.map(String).slice(0, 8) : [], confidence: Math.min(1, Number(x.confidence) || 0) }));
+    .map((x) => ({ channel: String(x.channel), severity: validSev(String(x.severity)), headline: String(x.headline).slice(0, 140), pattern: String(x.pattern || '').slice(0, 400), entities: Array.isArray(x.entities) ? x.entities.map(String).slice(0, 8) : [], confidence: Math.min(1, Number(x.confidence) || 0), items: parseItems(x.items) }));
   llm.proposed += valid.length;
   return gate(valid, tuning);
 }
@@ -292,7 +309,7 @@ function gate(valid: Fire[], tuning: Tuning): Fire[] {
 }
 
 /** The cross-domain fusion lens — the KG superpower. */
-export async function evaluateFusion(snap: string): Promise<Fire | null> {
+export async function evaluateFusion(snap: string, items: RefItem[] = []): Promise<Fire | null> {
   if (!snap.trim()) return null;
   const out = await owl(`You are Ozzie, and you are a HARD SKEPTIC. Look across ALL domains in the intelligence below and find ONE genuine CROSS-DOMAIN connection — events/entities from DIFFERENT areas that share a SPECIFIC, NAMED link.
 
@@ -303,12 +320,12 @@ THE BAR FOR FIRING (all required):
 - If the only thing tying the events together is that they showed up in the same snapshot, return {}. The honest answer is almost always {}. Do not manufacture a plot.
 
 INTELLIGENCE:
-${snap.slice(0, 6500)}
+${snap.slice(0, 6500)}${recordsSection(items)}
 
-Return ONLY JSON (or {} if there is no concrete shared entity): {"fire":true,"severity":"low|medium|high|critical","headline":"<=90 chars","pattern":"name the exact shared entity and the two+ domains it appears in — quote where it appears in the data","entities":["..."],"confidence":0.0-1.0}`, 700);
+Return ONLY JSON (or {} if there is no concrete shared entity): {"fire":true,"severity":"low|medium|high|critical","headline":"<=90 chars","pattern":"name the exact shared entity and the two+ domains it appears in — quote where it appears in the data","entities":["..."],"confidence":0.0-1.0${items.length ? ',"items":["the S# record from EACH domain that names the shared entity"]' : ''}}`, 700);
   const o = parseJson<Record<string, unknown>>(out);
   if (!o || !o.fire || !o.headline) return null;
-  const f: Fire = { channel: FUSION_CHANNEL, severity: validSev(String(o.severity)), headline: String(o.headline).slice(0, 140), pattern: String(o.pattern || '').slice(0, 400), entities: Array.isArray(o.entities) ? o.entities.map(String).slice(0, 8) : [], confidence: Math.min(1, Number(o.confidence) || 0) };
+  const f: Fire = { channel: FUSION_CHANNEL, severity: validSev(String(o.severity)), headline: String(o.headline).slice(0, 140), pattern: String(o.pattern || '').slice(0, 400), entities: Array.isArray(o.entities) ? o.entities.map(String).slice(0, 8) : [], confidence: Math.min(1, Number(o.confidence) || 0), items: parseItems(o.items) };
   llm.proposed++;
   return gate([f], await readTuning())[0] || null;
 }
@@ -386,13 +403,24 @@ function format(f: Fire): string {
 }
 /**
  * Post one fire to its Discord channel, only when it is grounded (to-do 07f6e32b): the fire
- * needs a Tier-1/2 source from the snapshot it was raised on, tied to one of its entities.
+ * needs a Tier-1/2 source: a primary-source record that backs it (source-items.ts, to-do 045e3f51)
+ * or, as before, a source in the snapshot it was raised on tied to one of its entities.
  * An ungrounded fire is held (kept in the feed with discord='held', never posted).
  */
-export async function postFire(f: Fire, snap = ''): Promise<boolean> {
+export function sourcesForFire(f: Fire, snap: string, items: RefItem[] = []): ProvSource[] {
+  const domain = categoryOf(f.channel);
+  // Per-item sources first (each backing item lends only its own link), then the PR #9 snapshot
+  // rule. The fusion fire only counts per-item sources from two domains.
+  const own = fireItemSources(f, domain === null ? items : itemsForDomain(items, domain), domain);
+  const fromSnap = domain === null ? [] : fireSources(f, snap);
+  const seen = new Set<string>(); const out: ProvSource[] = [];
+  for (const s of [...own, ...fromSnap]) if (out.length < 4 && !seen.has(s.source_url)) { seen.add(s.source_url); out.push(s); }
+  return out;
+}
+export async function postFire(f: Fire, snap = '', items: RefItem[] = []): Promise<boolean> {
   const url = hooks()[f.channel];
+  f.sources = sourcesForFire(f, snap, items);
   if (!url) { f.discord = 'no-hook'; return false; }
-  f.sources = fireSources(f, snap);
   const gate = gatePublicPost(format(f), f.sources);
   if (!gate.post) { f.discord = 'held'; return false; }
   try {

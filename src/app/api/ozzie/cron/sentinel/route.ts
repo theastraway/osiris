@@ -8,6 +8,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { snapshot, lastSnapshotError, flushLedger, llmPreflight, isNetworkProblem, resetLlmStats, getLlmStats, evaluateCategory, evaluateFusion, analyzeFire, appendFeed, dedupe, postFire, CATEGORIES, type Fire } from '@/lib/sentinel';
 import { logRun } from '@/lib/runlog';
+import { loadRefItems } from '@/lib/source-ledger';
+import { itemsForDomain } from '@/lib/source-items';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -31,11 +33,13 @@ export async function POST(req: NextRequest) {
   if (!snap.trim()) { const why = lastSnapshotError(); await logRun('sentinel', false, `BROKEN: empty snapshot — MIND graph query returned nothing (after retry + naive)${why ? ' · ' + why : ''}`); return NextResponse.json({ ok: false, broken: true, snapshot: false, fired: 0, reason: why }); }
 
   resetLlmStats();
+  // Primary-source records with their own links (to-do 045e3f51): fires cite these item by item.
+  const items = await loadRefItems();
 
   // Evaluate every category + the cross-domain fusion lens concurrently.
   const results = await Promise.all([
-    ...CATEGORIES.map((c) => evaluateCategory(c.label, c.channels, snap).catch(() => [] as Fire[])),
-    evaluateFusion(snap).then((f) => (f ? [f] : [])).catch(() => [] as Fire[]),
+    ...CATEGORIES.map((c) => evaluateCategory(c.label, c.channels, snap, itemsForDomain(items, c.key).slice(0, 40)).catch(() => [] as Fire[])),
+    evaluateFusion(snap, items.slice(0, 50)).then((f) => (f ? [f] : [])).catch(() => [] as Fire[]),
   ]);
   const candidates = results.flat();
   const { fires, suppressed } = await dedupe(candidates);
@@ -44,7 +48,7 @@ export async function POST(req: NextRequest) {
   await Promise.all(fires.map(async (f) => { f.analysis = await analyzeFire(f, snap).catch(() => undefined); }));
 
   let posted = 0;
-  for (const f of fires) { if (await postFire(f, snap)) posted++; }
+  for (const f of fires) { if (await postFire(f, snap, items)) posted++; }
   const held = fires.filter((f) => f.discord === 'held').length;
 
   // Persist to the feed (powers the web/console view). Alerts are not written back
@@ -58,7 +62,7 @@ export async function POST(req: NextRequest) {
   const evals = CATEGORIES.length + 1;
   const broken = h.answered === 0;
   // Counts first (the run log truncates long lines; self-review parses these fields).
-  const head = `candidates ${candidates.length} · fired ${posted} · held-unsourced ${held} · proposed ${h.proposed} · below-floor ${h.belowFloor} · low-signal ${h.lowSignal} · suppressed ${suppressed} · llm ${h.answered}/${h.calls}`;
+  const head = `candidates ${candidates.length} · fired ${posted} · held-unsourced ${held} · records ${items.length} · proposed ${h.proposed} · below-floor ${h.belowFloor} · low-signal ${h.lowSignal} · suppressed ${suppressed} · llm ${h.answered}/${h.calls}`;
   const chans = fires.length ? ` · (${fires.map((f) => f.channel).join(', ')})` : '';
   const degraded = !broken && h.calls > 0 && h.answered / h.calls < 0.8 ? ` · DEGRADED: ${h.errors[0] || 'empty replies'}` : '';
   const why = broken

@@ -9,6 +9,8 @@ import { NextRequest, NextResponse, after } from 'next/server';
 import { sendEmail, alertDestination } from '@/lib/notify';
 import { logRun } from '@/lib/runlog';
 import { broadcastDiscord } from '@/lib/discord-broadcast';
+import { loadRefItems } from '@/lib/source-ledger';
+import { itemsBlock, groundText } from '@/lib/source-items';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 240;
@@ -63,9 +65,14 @@ export async function POST(req: NextRequest) {
 
   // 2. owl synthesises an analyst-grade report.
   const date = new Date().toISOString().slice(0, 10);
-  const report = await owl(
-    `You are Ozzie, a senior OSINT analyst. Write a concise, analyst-grade INTELLIGENCE REPORT (markdown) for ${date} from the graph findings below. Sections:\n## Executive Summary\n## Top Developments\n## Cross-Source Connections (the highest-value leads — be specific about which entities link which domains)\n## Emerging Risks\n## Recommended Watch Items\nBase everything strictly on the findings; if a lens is thin, say so briefly. No preamble.\n\n[DEVELOPMENTS]\n${findings.developments || '(none)'}\n\n[CROSS-SOURCE CONNECTIONS]\n${findings.connections || '(none)'}\n\n[EMERGING RISKS]\n${findings.risks || '(none)'}`,
+  // Primary-source records with their own links (to-do 045e3f51): bullets cite them as [S#].
+  const items = (await loadRefItems()).slice(0, 60);
+  const records = itemsBlock(items, 4500);
+  const raw = await owl(
+    `You are Ozzie, a senior OSINT analyst. Write a concise, analyst-grade INTELLIGENCE REPORT (markdown) for ${date} from the graph findings below. Sections:\n## Executive Summary\n## Top Developments\n## Cross-Source Connections (the highest-value leads — be specific about which entities link which domains)\n## Emerging Risks\n## Recommended Watch Items\nBase everything strictly on the findings; if a lens is thin, say so briefly. No preamble.${records ? ' Write each development as one bullet per fact and end it with the id of the PRIMARY SOURCE RECORD that states that exact fact, e.g. [S4]. Only cite a record that names the same entity and the same event; never cite one for a fact it does not state. Facts with no record get no id.' : ''}\n\n[DEVELOPMENTS]\n${findings.developments || '(none)'}\n\n[CROSS-SOURCE CONNECTIONS]\n${findings.connections || '(none)'}\n\n[EMERGING RISKS]\n${findings.risks || '(none)'}${records ? `\n\n[PRIMARY SOURCE RECORDS]\n${records}` : ''}`,
   );
+  const g = groundText(raw, items);
+  const report = g.full;
 
   // 3. Post the report to Discord + email it.
   const title = `Ozzie Intelligence Report — ${date}`;
@@ -73,7 +80,8 @@ export async function POST(req: NextRequest) {
   // cited sources, so the provenance gate rejects it (to-do a11fbeb7).
   // Public Discord is grounding-gated (provenance-cite gatePublicPost): this model synthesis has no
   // Tier-1/2 sources, so it is held there unless OZZIE_DISCORD_ALLOW_UNSOURCED=1 (to-do 07f6e32b).
-  after(() => broadcastDiscord('ozzie_intel', `# 🛰️ ${title}\n\n${report}`));
+  // Only the bullets backed by their own primary-source record go public, each with its link (to-do 045e3f51).
+  if (g.kept) after(() => broadcastDiscord('ozzie_intel', `# 🛰️ ${title}\n\n${g.public}`, { sources: g.sources, inline: true }));
 
   const to = await alertDestination();
   let emailed = false;
@@ -82,6 +90,6 @@ export async function POST(req: NextRequest) {
     emailed = await sendEmail(to, `🛰️ ${title}`, html, report);
   }
 
-  await logRun('intel-report', true, `report ${report.length} chars · emailed ${emailed}`);
+  await logRun('intel-report', true, `report ${report.length} chars · emailed ${emailed} · discord sourced ${g.kept} · held-unsourced ${g.held}`);
   return NextResponse.json({ ok: true, date, emailed, report_chars: report.length, lenses: Object.fromEntries(Object.entries(findings).map(([k, v]) => [k, v.length])) });
 }
